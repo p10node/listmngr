@@ -29,14 +29,24 @@ pinned by commit:
   the images and the chart in the release notes.
 
 ```sh
+version=<version>
+signer="https://github.com/p10node/listmngr/.github/workflows/release.yml@refs/tags/v$version"
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity-regexp 'github.com/p10node/listmngr' \
+  --certificate-identity "$signer" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-cosign verify ghcr.io/p10node/charts/listmngr:<version> \
-  --certificate-identity-regexp 'github.com/p10node/listmngr' \
+cosign verify "ghcr.io/p10node/charts/listmngr:$version" \
+  --certificate-identity "$signer" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+The identity is exact: the release workflow of this repository, run for
+the tag of the version being verified. A signature made by any other
+workflow, branch, tag or repository, including another repository whose
+name begins with `listmngr`, does not verify, and neither does an older
+release's artifact presented under a newer version. To pin the chart or
+an image beyond its tag, verify `@<digest>` from the release notes in
+place of `:$version`.
 
 Until the first tag, build from source as the [Install](install.md)
 chapter says. Upgrading and rolling back are `docs/UPGRADE.md`.
