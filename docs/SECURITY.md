@@ -25,6 +25,8 @@ Primary boundaries are public HTTP to Axum, authenticated adapters to repositori
 
 API requests pass through two in-memory stages. Before credential parsing, `security.rate_limit.api_pre_auth` limits the actual TCP socket peer IP; `X-Forwarded-For` is deliberately ignored. After successful credential validation, `security.rate_limit.api` limits the stable account/token identity. If `api_pre_auth` is omitted, it inherits `api`. Values use a positive `COUNT/WINDOW` form with `s`, `min`, `hour`, or `day` windows and are validated when configuration loads. Rejections return HTTP 429 with an integer `Retry-After` header and occur before token usage timestamps, handlers, business writes, or audit writes at that stage.
 
+Browser password checks are keyed per socket peer and per targeted account (signed-in forms per user), under a global ceiling of 60 times `security.rate_limit.login`; browser pre-auth buckets are keyed per socket peer. Behind a reverse proxy the peer is the proxy address, so only the per-account and per-user keys discriminate.
+
 These maps are node-local: replicas do not coordinate counters, and restarting a process clears its buckets. Deployments requiring a global limit must add a shared limiter or an edge/reverse-proxy policy; this process-local control must not be treated as multi-node abuse protection.
 
 ## Deployment controls
@@ -35,9 +37,18 @@ The systemd unit creates `/var/lib/listmngr` with `StateDirectory`, fixes its wo
 
 Base images, GitHub Actions, and CI tools are pinned. `Cargo.lock`, `cargo deny`, and `cargo audit` are blocking controls. Pinning reduces unintended drift but does not replace periodic reviewed upgrades.
 
-### Temporary audit exception
+### Audit exceptions
 
-`Cargo.lock` contains `rsa 0.9.10` through SQLx's disabled MySQL dependency graph. RUSTSEC-2023-0071 has no fixed release, while `cargo tree --locked --target all -i rsa` returns no active dependency path for this PostgreSQL/SQLite build. CI therefore runs `cargo audit --ignore RUSTSEC-2023-0071` with an inline explanation; all other advisories remain blocking, and `cargo deny check` evaluates the active graph without this exception. Remove the exception when SQLx no longer records the edge or a fixed `rsa` is available.
+Three advisories are recorded exceptions, each with its reason in `deny.toml`, and CI runs `cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620` with the same three ids; every other advisory blocks. Two unmaintained notices are also ignored in `deny.toml` (below); `cargo audit` reports them as warnings.
+
+- RUSTSEC-2023-0071 (`rsa`, Marvin timing attack on RSA *private-key* operations) has no fixed release. The only `rsa` use in this tree is `webauthn_rp` verifying RS256 passkey signatures with the credential's *public* key; listmngr holds no RSA private key. Remove the exception when a fixed `rsa` is available.
+- RUSTSEC-2026-0387 (`crypto-bigint` 0.5, timing variability in operations meant to be constant-time) is reached only through `webauthn_rp` 0.3.0, the latest release, which pins `p256`/`p384` 0.13 and so `elliptic-curve` 0.13. Both uses verify ECDSA signatures with a *public* key (passkey assertions; OpenID Connect ES256 tokens, which share the `p256` 0.13 line); no secret scalar is handled, so timing leaks nothing. Remove the exception when `webauthn_rp` moves to the 0.14 stack.
+- RUSTSEC-2026-0620 (`curve25519-dalek`, wrong results from scalar multiplication in the AVX-512 backend) is fixed only in 5.1; `curve25519-dalek` 4.1.3 is reached only through `webauthn_rp` 0.3.0 and its `ed25519-dalek` 2.2. In the 4.x line the AVX-512 backend is compiled only by a nightly compiler, and the workspace, the container builder and every release build use stable Rust 1.88.0, so no listmngr binary contains it (the fuzz harness builds on nightly and is never shipped). For Ed25519 passkey verification the advisory's worst case is a valid signature reported invalid. Remove the exception when `webauthn_rp` moves to `ed25519-dalek` 3.
+- RUSTSEC-2026-0543 and RUSTSEC-2026-0555 say `chrono` and `chrono-tz` are unmaintained, for every version; they name no vulnerability and no replacement release. `chrono` is the date type of the storage layer (`sqlx`), the API schema (`utoipa`) and the workspace crates, so moving to `jiff` or `time` is a reviewed change of its own. Remove both entries when that migration lands, and treat any vulnerability advisory against either crate as blocking.
+
+### Patched dependency: bundled SQLite
+
+RUSTSEC-2026-0459 (SQLite CVE-2026-119375, fixed in SQLite 3.54.0) is fixed rather than ignored. `sqlx-sqlite` 0.8 and 0.9 require `libsqlite3-sys` below 0.39, the first release that bundles the fix, so `vendor/libsqlite3-sys` carries 0.39.1 with only its `version` changed to 0.30.1, wired in through `[patch.crates-io]` in the root `Cargo.toml` and `fuzz/Cargo.toml`. The test `crates/db/tests/bundled_sqlite_version.rs` fails if the linked SQLite is older than 3.54. Remove the vendored copy and the patch when sqlx accepts `libsqlite3-sys` 0.39 or later; `vendor/README.md` lists the exact changes.
 
 ### The chart's Postfix sidecar
 
