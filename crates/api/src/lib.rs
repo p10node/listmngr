@@ -513,7 +513,7 @@ impl utoipa::Modify for SecurityAddon {
             seconds.minimum = Some(1.into());
             response
                 .headers
-                .insert("Retry-After".into(), Header::new(seconds));
+                .insert("Retry-After".into(), RefOr::T(Header::new(seconds)));
         }
 
         if let Some(components) = openapi.components.as_mut() {
