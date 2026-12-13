@@ -56,10 +56,9 @@ jobs:
         with:
           tool: cargo-deny@0.20.2,cargo-audit@0.22.2
       - run: cargo deny check
-      # RUSTSEC-2023-0071 is an unfixed rsa crate present only in Cargo.lock via
-      # SQLx's disabled MySQL graph; `cargo tree --target all -i rsa` is empty.
-      # cargo-deny still checks the active graph and this exception must be
-      # removed when SQLx drops the lock-only edge or an rsa fix is published.
+      # RUSTSEC-2023-0071 is rsa 0.9 (fixed in 0.10, which listmngr's own RSA
+      # code uses): it remains behind webauthn_rp 0.3.0 (public-key RS256
+      # verification only) and in SQLx's lock-only MySQL graph (deny.toml).
       # RUSTSEC-2026-0387 is crypto-bigint 0.5 behind webauthn_rp 0.3.0's p256/p384
       # 0.13 pins; only public-key ECDSA verification runs on it (deny.toml).
       # RUSTSEC-2026-0620 is curve25519-dalek 4.1.3 behind webauthn_rp's
