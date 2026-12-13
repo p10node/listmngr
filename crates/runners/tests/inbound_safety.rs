@@ -129,6 +129,47 @@ async fn command(client: &mut BufReader<tokio::io::DuplexStream>, text: &str) ->
     reply(client).await
 }
 
+// The same recipient named several times in one transaction (in any case)
+// is one submission: every RCPT still gets its reply, as LMTP requires, but
+// the list sees one post and the body is not copied once per repetition.
+#[tokio::test]
+async fn repeated_recipients_answer_every_rcpt_but_queue_one_submission_each() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    db.migrate().await.unwrap();
+    let mut intake = handler(db.clone());
+    let raw = b"Message-ID: <repeated@example.invalid>\r\n\r\nbody\r\n";
+    let outcomes = intake
+        .deliver(
+            None,
+            &[
+                "first@example.invalid".into(),
+                "FIRST@Example.Invalid".into(),
+                "malformed".into(),
+                "second@example.invalid".into(),
+                "first@example.invalid".into(),
+                "malformed".into(),
+            ],
+            raw,
+        )
+        .await;
+    assert_eq!(
+        outcomes
+            .iter()
+            .map(|outcome| outcome.code)
+            .collect::<Vec<_>>(),
+        vec![250, 250, 550, 250, 250, 550]
+    );
+    let contexts: Vec<String> = sqlx::query_scalar("SELECT context FROM messages ORDER BY id")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(contexts.len(), 2);
+    assert!(contexts[0].contains("first.example.invalid"));
+    assert!(contexts[1].contains("second.example.invalid"));
+    let counts: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM message_blobs), (SELECT COUNT(*) FROM queue_jobs), (SELECT COUNT(*) FROM audit_log WHERE action='queue.enqueue')").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(counts, (1, 2, 2));
+}
+
 #[tokio::test]
 async fn data_database_wait_timeout_replies_for_all_without_late_intake() {
     let directory = tempfile::tempdir().unwrap();

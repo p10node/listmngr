@@ -877,6 +877,21 @@ share an address with `lmtp_listen`. Listening on port 25 needs the
 capability or a port redirect the systemd unit does not grant; a
 front MTA remains the recommended deployment.
 
+**Security audit lead (repeated recipients in one transaction).** On
+LMTP and on this listener alike, a recipient named again in the same
+transaction, in any case, is the same submission: every `RCPT` still gets
+its reply after `DATA`, as LMTP requires, the repetitions carrying the
+first naming's, but the list receives one post. The body of an accepted
+transaction is stored once and held once for all its submissions
+(`MailQueueRepo::enqueue_shared`), where before each recipient took a full
+copy in memory and its own blob write, so a session's footprint no longer
+grows with `max_recipients` × `max_message_bytes`. Evidence:
+`repeated_recipients_answer_every_rcpt_but_queue_one_submission_each`
+(`crates/runners/tests/inbound_safety.rs`, failed with four posts for two
+addresses before the change) and
+`a_shared_body_is_stored_once_for_every_submission_in_order`
+(`crates/db/tests/mail_queue_batch.rs`).
+
 ## Webhooks on the web (`P6-WEBHOOKS-WEB`) — bounded local acceptance verified
 
 A list owner manages the list's webhooks at `/web/lists/{id}/settings/webhooks`

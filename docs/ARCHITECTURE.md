@@ -3568,8 +3568,10 @@ processor. The shared suffix table also produces Postfix map entries. Exact
 posting-list names retain precedence; plus/VERP recipients remain unsupported.
 Null reverse paths and automatic messages are appropriate for reports and bypass
 only email-command reply eligibility, not bounded header validation or durable
-enqueue. The existing `enqueue_batch` transaction commits raw blobs, per-list
-message contexts, queue jobs and audit together before LMTP DATA success.
+enqueue. The intake's `enqueue_shared` transaction commits the raw blob (once
+for the whole transaction), per-list message contexts, queue jobs and audit
+together before LMTP DATA success; a recipient repeated in one transaction is
+one submission and repeats the first naming's reply.
 
 The optional Message-ID parser shares the strict bounded parser; only an absent
 ID is permitted on bounce routes. A generated UUID-based identity is internal
