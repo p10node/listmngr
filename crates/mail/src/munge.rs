@@ -259,7 +259,7 @@ pub fn wrap(raw: &[u8], posting_address: &str, mail_host: &str, text: &str) -> R
             output.extend_from_slice(&raw[range.clone()]);
         }
     }
-    let digest = format!("{:x}", Sha256::digest(raw));
+    let digest = listmngr_core::hex::lower(&Sha256::digest(raw));
     let line = |output: &mut Vec<u8>, text: &str| {
         output.extend_from_slice(text.as_bytes());
         output.extend_from_slice(eol);

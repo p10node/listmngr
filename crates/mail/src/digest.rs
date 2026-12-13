@@ -191,7 +191,7 @@ fn mime_body(
     for raw in &input.messages {
         hash.update(raw);
     }
-    let boundary = format!("listmngr-{:x}", hash.finalize());
+    let boundary = format!("listmngr-{}", listmngr_core::hex::lower(&hash.finalize()));
     let posts = input
         .messages
         .iter()

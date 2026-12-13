@@ -63,7 +63,7 @@ fn days_ago(days: i64) -> String {
 
 fn digest(email: &str) -> String {
     use sha2::Digest as _;
-    format!("{:x}", sha2::Sha256::digest(email))
+    listmngr_core::hex::lower(&sha2::Sha256::digest(email))
 }
 
 /// One post through the archive runner; returns its Message-ID-Hash.

@@ -3,6 +3,7 @@
 //! Shared configuration and Phase 0-1 domain model.
 
 pub mod dsn_issuance;
+pub mod hex;
 pub mod metrics;
 pub mod one_click;
 pub mod verp;

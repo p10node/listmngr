@@ -41,7 +41,7 @@ async fn repeat_signup_does_not_replace_an_unproven_credential() {
         .await
         .unwrap();
     // Pin the one mailed token to a value this test knows.
-    let digest = format!("{:x}", Sha256::digest(TOKEN));
+    let digest = listmngr_core::hex::lower(&Sha256::digest(TOKEN));
     sqlx::query("UPDATE account_tokens SET token_hash=$1")
         .bind(digest)
         .execute(db.pool())

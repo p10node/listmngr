@@ -393,7 +393,9 @@ pub fn verify_signature(alg: &str, key: &Value, message: &[u8], signature: &[u8]
             let n = rsa::BigUint::from_bytes_be(&field("n")?);
             let e = rsa::BigUint::from_bytes_be(&field("e")?);
             let key = rsa::RsaPublicKey::new(n, e).map_err(|_| Error::Authentication)?;
-            let verifier = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(key);
+            // `rsa` 0.9 is built on `digest` 0.10: its own `sha2` re-export,
+            // not the workspace's 0.11.
+            let verifier = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(key);
             let signature =
                 rsa::pkcs1v15::Signature::try_from(signature).map_err(|_| Error::Authentication)?;
             verifier
@@ -453,7 +455,7 @@ mod tests {
             "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
             "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
         });
-        let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(rs_key);
+        let signer = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(rs_key);
         let rs_sig: rsa::pkcs1v15::Signature = signer.sign(message);
         assert!(verify_signature("RS256", &rs_jwk, message, &rs_sig.to_bytes()).is_ok());
         assert!(verify_signature("RS256", &rs_jwk, b"other", &rs_sig.to_bytes()).is_err());

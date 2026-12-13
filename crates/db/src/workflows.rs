@@ -396,7 +396,7 @@ impl<'a> WorkflowRepo<'a> {
             .try_fill_bytes(&mut secret)
             .map_err(db_error)?;
         let token = URL_SAFE_NO_PAD.encode(secret);
-        let hash = format!("{:x}", Sha256::digest(secret));
+        let hash = listmngr_core::hex::lower(&Sha256::digest(secret));
         let id = Uuid::now_v7().to_string();
         // Mailman's policy vocabulary decides what the request becomes. Only
         // the two confirming policies ever put the token in the mail; the
@@ -531,7 +531,7 @@ impl<'a> WorkflowRepo<'a> {
         if secret.len() != 32 || token.len() != 43 {
             return Err(invalid_token());
         }
-        let hash = format!("{:x}", Sha256::digest(secret));
+        let hash = listmngr_core::hex::lower(&Sha256::digest(secret));
         let mut tx = self.db.write_tx().await?;
         lock(&mut tx).await?;
         // The supplied Unix clock is sampled at call time, not after pool or
@@ -656,7 +656,7 @@ impl<'a> WorkflowRepo<'a> {
             .try_fill_bytes(&mut secret)
             .map_err(db_error)?;
         let token = URL_SAFE_NO_PAD.encode(secret);
-        let hash = format!("{:x}", Sha256::digest(secret));
+        let hash = listmngr_core::hex::lower(&Sha256::digest(secret));
         let id = Uuid::now_v7().to_string();
         let expires = now_ms
             .checked_add(86_400_000)

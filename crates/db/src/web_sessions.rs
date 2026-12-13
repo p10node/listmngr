@@ -19,7 +19,7 @@ pub struct WebSession {
     pub user_id: Option<UserId>,
 }
 pub(crate) fn digest(token: &str) -> String {
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    listmngr_core::hex::lower(&Sha256::digest(token.as_bytes()))
 }
 pub(crate) fn secret() -> String {
     let mut b = [0_u8; 32];

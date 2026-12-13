@@ -3,7 +3,7 @@
 //! back off and are given up; what the site may not reach is refused
 //! before a connection.
 use axum::{Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use listmngr_core::WebhooksConfig;
 use listmngr_db::webhooks::Outcome;
 use listmngr_db::{AuditContext, Database, DeliveryState, NewWebhook, WebhookPatch};

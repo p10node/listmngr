@@ -236,7 +236,7 @@ async fn send_probe(
         let _ = write!(out, "{byte:02x}");
         out
     });
-    let hash = format!("{:x}", sha2::Sha256::digest(token.as_bytes()));
+    let hash = listmngr_core::hex::lower(&sha2::Sha256::digest(token.as_bytes()));
     let sender = listmngr_core::verp::encode(
         db.verp_format(),
         list,

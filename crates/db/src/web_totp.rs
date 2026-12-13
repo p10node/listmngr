@@ -40,7 +40,7 @@ fn recovery_digest(code: &str) -> String {
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    format!("{:x}", Sha256::digest(normalized.as_bytes()))
+    listmngr_core::hex::lower(&Sha256::digest(normalized.as_bytes()))
 }
 
 /// Ten fresh recovery codes, `XXXXX-XXXXX` in the base32 alphabet, and their

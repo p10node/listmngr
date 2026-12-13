@@ -172,7 +172,10 @@ async fn cli_token_is_emitted_once_hashed_and_revocation_or_expiry_fails_closed(
     let id: String = row.get("id");
     let hash: String = row.get("token_hash");
     assert_eq!(id, parts[1]);
-    assert_eq!(hash, format!("{:x}", Sha256::digest(parts[2].as_bytes())));
+    assert_eq!(
+        hash,
+        listmngr_core::hex::lower(&Sha256::digest(parts[2].as_bytes()))
+    );
     assert_ne!(hash, parts[2]);
     assert_eq!(
         db.tokens()
