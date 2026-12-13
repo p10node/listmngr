@@ -128,7 +128,7 @@ is [docs/MAILMAN_REPLACEMENT.md](docs/MAILMAN_REPLACEMENT.md).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crates, processes, data and
   deployment boundaries.
 - [docs/PLAN.md](docs/PLAN.md): the product contract and roadmap, by phase
-  and acceptance ID (in Vietnamese).
+  and acceptance ID.
 - [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md): the ledger, one row per
   acceptance ID with the test or command that proves it;
   [docs/ACCEPTANCE_NOTES.md](docs/ACCEPTANCE_NOTES.md): the prose record
@@ -152,7 +152,7 @@ cargo build --locked --workspace
 cargo test --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo deny check
-cargo audit --ignore RUSTSEC-2023-0071   # documented inactive SQLx/MySQL lock-only edge
+cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620   # documented exceptions, see deny.toml
 python3 -m unittest discover -s scripts/tests
 python3 scripts/check-production-crates.py
 ```
