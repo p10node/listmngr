@@ -174,6 +174,10 @@ pub struct Database {
     /// `site.site_owner`: the `From:` of mail the site sends outside any list,
     /// and the domain such mail is signed for.
     site_owner: String,
+    /// `web.session_idle` / `web.session_absolute` in milliseconds: how long
+    /// a signed-in browser session may sit unused, and its total life.
+    session_idle_ms: i64,
+    session_absolute_ms: i64,
 }
 
 impl Database {
@@ -244,7 +248,16 @@ impl Database {
             verp_format: listmngr_core::verp::DEFAULT_FORMAT.into(),
             site_name: "Example Lists".into(),
             site_owner: "postmaster@example.com".into(),
+            session_idle_ms: 12 * 3_600_000,
+            session_absolute_ms: 7 * 86_400_000,
         })
+    }
+    /// Carry `web.session_idle` and `web.session_absolute`, in milliseconds.
+    #[must_use]
+    pub const fn with_session_limits(mut self, idle_ms: i64, absolute_ms: i64) -> Self {
+        self.session_idle_ms = idle_ms;
+        self.session_absolute_ms = absolute_ms;
+        self
     }
     /// Carry `[mailman] bounce_probes` / `bounce_probe_lifetime_secs` and the
     /// `[mta] verp_format` the probe sender must follow.
@@ -823,6 +836,35 @@ impl DomainRepo<'_> {
             return Err(Error::Conflict("domain owns lists".into()));
         }
         let mut tx = self.db.write_tx().await?;
+        // `api_tokens.domain_id` restricts: the domain's bound tokens go with
+        // it (list-bound ones went with their lists), live ones audited.
+        let tokens: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT id,revoked_at FROM api_tokens WHERE domain_id IN (SELECT id FROM domains WHERE mail_host=$1)",
+        )
+        .bind(host.to_ascii_lowercase())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        for (token, revoked_at) in tokens {
+            if revoked_at.is_none() {
+                Database::record_tx_with_context(
+                    &mut tx,
+                    context,
+                    "token.revoke",
+                    "token",
+                    &token,
+                    serde_json::json!({"reason": "domain.delete", "domain": host}),
+                )
+                .await?;
+            }
+        }
+        sqlx::query(
+            "DELETE FROM api_tokens WHERE domain_id IN (SELECT id FROM domains WHERE mail_host=$1)",
+        )
+        .bind(host.to_ascii_lowercase())
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
         let changed = sqlx::query("DELETE FROM domains WHERE mail_host=$1")
             .bind(host.to_ascii_lowercase())
             .execute(&mut *tx)
@@ -2431,6 +2473,32 @@ impl ListRepo<'_> {
                 .await
                 .map_err(db_error)?;
         }
+        // `api_tokens.list_id` restricts: tokens bound to the list (revoked or
+        // not) go with it, each live one with its own `token.revoke` event.
+        let tokens: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id,revoked_at FROM api_tokens WHERE list_id=$1")
+                .bind(id.as_str())
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(db_error)?;
+        for (token, revoked_at) in tokens {
+            if revoked_at.is_none() {
+                Database::record_tx_with_context(
+                    tx,
+                    context,
+                    "token.revoke",
+                    "token",
+                    &token,
+                    serde_json::json!({"reason": "list.delete", "list": id.as_str()}),
+                )
+                .await?;
+            }
+        }
+        sqlx::query("DELETE FROM api_tokens WHERE list_id=$1")
+            .bind(id.as_str())
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
         sqlx::query("DELETE FROM mailing_lists WHERE list_id=$1")
             .bind(id.as_str())
             .execute(&mut **tx)
@@ -3541,6 +3609,9 @@ impl MemberRepo<'_> {
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
+        if current.role == MemberRole::Owner {
+            web_tokens::revoke_stale_list_tokens_tx(&mut tx, &current.list_id, context).await?;
+        }
         if preferences.delivery_mode.is_some() || preferences.delivery_status.is_some() {
             // Member UPDATE above is the shared scorer boundary. Only requested
             // fields are changed, using the current row after any preference wait.

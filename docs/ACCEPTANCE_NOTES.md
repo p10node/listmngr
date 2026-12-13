@@ -974,7 +974,13 @@ later, then twenty, doubling to an hour, jittered, until `max_attempts`
 target the site may never reach is given up at once: a scheme other
 than `https://` (unless `allow_http`), or a name that resolves to a
 loopback, link-local, private, shared or unspecified address (unless
-`allow_private_targets`). The name is resolved before the check and
+`allow_private_targets`). A name that does not resolve, or has no
+address, is given up at once as well and with the same text,
+`target cannot be used by this site`, as a private target, so a list owner
+reading the delivery row cannot tell the site's internal names from
+unknown ones (the real reason goes to the operator's debug log); the price
+is that a webhook is not retried through a transient resolver outage and
+must be pinged again. The name is resolved before the check and
 the connection pinned to the addresses found, so a name that changes
 between the two cannot steer a delivery elsewhere. A disabled webhook
 keeps its deliveries until it is enabled again.
@@ -1096,6 +1102,12 @@ listmngr import3 --db sqlite:////var/lib/mailman/data/mailman.db \
 listmngr import3 --db postgres://mailman:…@127.0.0.1/mailman \
     --var-dir /var/lib/mailman
 ```
+
+A held message's `message.path` is untrusted source data: it must be a
+relative path of plain names under `var/messages`. An absolute path or
+one containing `..` is refused with a warning (`names a path outside the
+core's message store; not imported`) and the file is never opened
+(`crates/import/tests/held_path.rs`, security finding F-21).
 
 Both read the same site into the same plan: the database path decodes
 what Mailman stores — its enums as integers, its intervals, the pickled
@@ -1393,6 +1405,14 @@ not. Mailman has no such cooldown at all; this one stays, bounded to what
 a stranger can produce for an address.
 
 ## Digest snapshot (`P3-DIGEST-SNAPSHOT`) — bounded local acceptance verified
+
+A list whose due issue cannot be rendered (for example a `display_name`
+over 200 bytes that its owner set) no longer stops the automatic sweep
+for the lists sorting after it: the failure is logged with the list id,
+the posts stay pending for the owner to fix, and every other due list is
+published (`crates/runners/tests/digest_isolation.rs`, security finding
+F-12). The configuration layer still accepts such a text; refusing it at
+write time is not part of this change.
 
 The two digest issues are now compared with what Mailman 3.3.10 itself
 writes. `tests/compat/generate_mailman_digest.py` runs Mailman core's own
@@ -1702,13 +1722,14 @@ body — and injects it into the `in` queue exactly as a message arriving by
 LMTP or the REST `queues/in` injection, with a context that records the
 web origin (the account and the address).
 
-The `in` runner admits a web post the way it admits an `Approved:` post —
-past emergency moderation and the deferred checks (explicit destination,
-size, recipients, subject, header rules) — but only when the envelope
-sender is the recorded verified address, the address is not banned, and
-the member would post unmoderated anyway (their own moderation action, or
-the list's default, is `defer` or `accept`). A moderated member's web post
-is held like their mail. From there the post takes the ordinary path: the
+The `in` runner gives a web post member authority only; it is not an
+`Approved:` post. The envelope sender is the recorded verified address,
+so the post goes through the ordinary posting chain as that member's mail
+would: emergency moderation, the owner's header rules, `max_message_size`
+and the site posting-rate limit apply to it, a banned address is refused,
+and a moderated member's web post is held like their mail. Only a
+verified `Approved:` key (moderator password) skips those checks
+(`crates/runners/src/web_post_tests.rs`, security finding F-23). From there the post takes the ordinary path: the
 pipeline, delivery to the members, the archive.
 
 Refusals: a visitor gets 401; a signed-in reader without a verified
@@ -1796,6 +1817,16 @@ match in the subject, body or sender; hits rank by relevance and page twenty
 at a time; each hit is then read back through the archive's own policy, so a
 post the reader may not see is never shown — and falls back to the substring
 search over the database until then.
+
+The list's archive policy is applied before the index is queried (audit F-06):
+the index holds every list's posts and knows nothing of policy, so a private
+archive answers a search with 403 and a `never` archive with 404 whatever the
+words match and whichever page is asked, and neither a hit nor a total is
+disclosed to a reader who may not browse the archive. Hits are still read back
+through the policy afterwards. Test: `archive_search_uses_the_index_when_present`
+(`policy_comes_before_the_index`). A post hidden or deleted after indexing can
+still be counted in the total shown to a reader who may read the archive, until
+`listmngr archive reindex`.
 
 The archive runner keeps the index current while `serve` runs: every post it
 archives is added, and changes commit in batches (a hundred changes or two
@@ -1942,7 +1973,23 @@ shows ids, not names, and does not export.
 
 ## Domains and accounts (`P4-DOMAINS-USERS`) — bounded local acceptance verified
 
+Token lifecycle: a token bound to a list is list-owner authority, so it ends
+with that authority. When an owner membership is removed (REST delete, leave,
+unsubscribe) or an owner's role is changed (REST patch, browser member
+options), the live tokens bound to that list whose user is neither a verified
+server owner nor still a verified owner of the list are revoked in the same
+transaction, one `token.revoke` event each. Owners who stay owners keep their
+tokens. Tests in `crates/db/tests/stale_owner_tokens.rs`.
+
 Two site-wide pages for server owners, linked from the administration index.
+
+REST: a token bound to a list never acts on domain-level resources. The
+domain record its own list lives in stays readable (`GET /domains/{host}`),
+but every write on a domain (`PATCH`/`PUT`/`DELETE` on `/domains/{host}/uris`
+and `/uris/{name}`, `DELETE /domains/{host}`) and the owner roster
+(`GET /domains/{host}/owners`) answer 403 under both prefixes. Domain-level
+authority needs an unbound or domain-bound token. Test
+`list_bound_tokens_never_act_on_their_domain` in `crates/api/tests/rest.rs`.
 
 **Domains** (`/web/admin/domains`) lists every domain with its description,
 alias domain, owners and list count, and adds one from a form (mail host,
@@ -1962,11 +2009,19 @@ address and pages with the search. An account's page
 one audited write (the last server owner with a verified address cannot be
 demoted), marks any of its addresses verified or unverified without a mailbox
 proof, and lists its memberships with a link to each member's options.
+Demoting a server owner revokes, in the same transaction and with one
+`token.revoke` event per token, every live API token of that account that
+is unbound or domain-bound, and every list-bound one for a list the account
+does not own as a verified list owner (the API authorizes on the token alone).
+Test `demoting_a_server_owner_revokes_their_server_level_tokens` in
+`crates/db/tests/demotion_revokes_tokens.rs`.
 
 Limits: no domain edit after creation (description and alias are fixed, as on
 REST); DKIM keys are configuration, so the page shows their records and
 generates none; the account page does not delete or merge accounts
 (`P4-GDPR`), reset passwords or manage second factors.
+
+**Security audit F-16 (domain-owner grant by email).** Seating a domain owner from the typed email resolves only the account that has proven that mailbox (`addresses.verified_on IS NOT NULL` and `user_id` set), the rule login and the owner predicates already apply. An unowned address, or one merely linked to an account without proof, is refused as not found (the existing "unknown account" refusal) and `domain_owners` stays unchanged; once the mailbox owner verifies, the grant lands on that account. Regression: `crates/db/tests/domain_owner_grant_verified.rs`.
 
 ## List creation and the directory (`P4-LIST-CREATE-INDEX`) — bounded local acceptance verified
 
@@ -2083,6 +2138,8 @@ so nothing inline is ever needed.
 Every page needs a live session of a list owner or server owner and, under
 `security.require_2fa_for`, an enrolled second factor.
 
+**Security audit F-01 (mass subscribe never verifies an existing address).** On the owner's mass-subscribe form, `pre_verified` asserts delivery-level confirmation for the subscription being created. For a non-member role it may mark only an address that the call itself introduces; it never writes `addresses.verified_on` of an address that already exists, because that column is the account-level mailbox proof (login and the owner predicates require it) and only the mailed token may set it. Regression: `crates/db/tests/mass_subscribe_pre_verified.rs`.
+
 ## List settings (`P4-LIST-SETTINGS`) — bounded local acceptance verified
 
 Every list setting Mailman's REST configuration accepts is now editable from
@@ -2129,7 +2186,12 @@ Beyond the groups, the same navigation reaches:
 - **Delete list** (`…/settings/delete`): the consequences are listed with the
   current archive policy; the owner types the list id back, and the deletion
   runs the same list-owned graph removal as `DELETE /api/v1/lists/<id>`,
-  attributed to the owner (`list.delete`).
+  attributed to the owner (`list.delete`). API tokens bound to the list (live or
+  revoked) are deleted in the same transaction, each live one with a
+  `token.revoke` event, because `api_tokens.list_id` restricts; deleting a
+  domain likewise removes the tokens bound to it. Test
+  `bound_tokens_do_not_block_list_and_domain_deletion` in
+  `crates/db/tests/list_delete_bound_tokens.rs`.
 
 Every page needs a live session of a list owner or server owner (a moderator
 is refused) and, under `security.require_2fa_for`, an enrolled second factor.
@@ -2693,6 +2755,10 @@ records the timed-out orchestration and sequential continuation on unchanged
 source. LOGIN/XOAUTH2, opportunistic/implicit TLS, live production-relay cutover
 and full Mailman replacement remain outside this increment.
 
+## Bundled SQLite fix (RUSTSEC-2026-0459)
+
+`cargo audit` reported RUSTSEC-2026-0459 for `libsqlite3-sys` 0.30.1. The fix is real, not an exception: a vendored `libsqlite3-sys` 0.39.1 (SQLite 3.54.0) replaces the registry crate through `[patch.crates-io]`. Evidence: `cargo test --locked -p listmngr-db --test bundled_sqlite_version`, and `cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387` reporting nothing further.
+
 ## Outgoing dependency recovery
 
 Database failures while reading the durable message or resolving DKIM signing
@@ -2858,7 +2924,18 @@ bounce), resets the score, and disables delivery only when that probe
 bounces — a bounce that names the token, verified against its stored hash,
 inside `mailman.bounce_probe_lifetime_secs` (7 days). Everything else about
 the probe token is inert: unknown, spent, expired, or for another list. Set
-`mailman.bounce_probes = false` to disable at the threshold at once instead.
+`mailman.bounce_probes = false` to disable at the threshold at once instead,
+but only for failures bound to a delivery this server made: its own SMTP-time
+failures and reports carrying a verified `Original-Envelope-Id`. A bounce
+attributed from a bare VERP address, a report's own claims or the prose
+heuristics can be forged by anyone who can mail the list domain (the VERP
+address carries no MAC), so it never disables a member by itself: at the
+threshold such a bounce always probes (seven-day token when probes are off)
+and only the probe's own bounce disables
+(`crates/db/tests/bounce_processing.rs`, `bounce_probes.rs`, security finding
+F-07). Residual: a forged bounce can still raise a score and trigger one
+probe; an HMAC-signed VERP token, as `docs/PLAN.md` section 5.2 describes,
+is not implemented.
 
 ```toml
 [mailman]
@@ -2920,6 +2997,22 @@ join or leave request becomes, the way Mailman does:
 | `confirm`               | a confirmation mail; replying (or posting the token) applies the change |
 | `moderate`              | the request waits for a moderator; the requester gets no token          |
 | `confirm_then_moderate` | the address is confirmed first, then a moderator decides                |
+
+The `moderate` queue is bounded (audit F-20) because anyone can fill it: a
+repeated request for an address that already has an undecided request of the
+same action adds no row, a list parks at most 1 000 undecided requests (later
+ones are dropped silently, the sender sees the same answer as always), and a
+request nobody decides lapses 30 days after it was made (the sweep that runs
+with each request deletes it). No setting and no schema change; the cap is
+`listmngr_db::workflows::MAX_PENDING_MODERATION`. Tests:
+`crates/db/tests/pending_moderation_bounds.rs`.
+
+For an e-mail `-join` or `-leave` the sender is only the unauthenticated
+envelope address, so `open` acts at once only when that address is already
+verified; any other mailbox is sent a confirmation token as under `confirm`,
+and the hourly per-address cooldown applies to `open` lists too
+(`crates/db/tests/open_policy_email.rs`, security finding F-19). The
+public API request route is unchanged.
 
 Moderators work the queue with the CLI:
 
@@ -2988,7 +3081,10 @@ needs the message re-encoded upstream. See `P2-LMTP-PARAMETERS` in
 ## Mail metrics — bounded acceptance verified
 
 `GET /metrics` (unauthenticated, Prometheus text) now reports the mail path
-next to `listmngr_up`:
+next to `listmngr_up`. `[observability] metrics = false` (or
+`LISTMNGR__OBSERVABILITY__METRICS=false`) withdraws the route: it is not
+registered and answers 404. Operators should still restrict `/metrics` at the
+proxy because the route carries no authentication:
 
 | Metric                                                                   | Kind      | Meaning                                                                                                    |
 |--------------------------------------------------------------------------|-----------|------------------------------------------------------------------------------------------------------------|
@@ -3239,6 +3335,14 @@ is never notified) and the owners and moderators (`admin_immed_notify`,
 default true). Non-ASCII templates and subjects are encoded safely. See
 `P2-TEMPLATES` in `docs/FEATURE_PARITY.md`.
 
+A `file://` source reads a host file with the service's privileges, so only the
+operator may assign one: the REST write routes (list, domain and site scope,
+both prefixes, single-name and collection) answer 403 for it unless the token
+is an unbound `admin` token. List-bound and domain-bound tokens, and unbound
+tokens without `admin`, may still assign `mailman:///` and `https://` sources.
+Test `file_template_sources_need_an_unbound_admin_token` in
+`crates/api/tests/rest/template_uris.rs`.
+
 Mailman's `admin_notify_mchanges` (migration `0041`, default false, on the
 list configuration resource under both prefixes) tells every owner and
 moderator when a member is subscribed (`list:admin:notice:subscribe`,
@@ -3310,8 +3414,12 @@ write-only: PATCH/PUT accept a plaintext that is stored as Argon2id, an empty
 string clears it, and no read ever returns it. A post carrying that key in an
 `Approved:`/`Approve:`/`X-Approved:`/`X-Approve:` header, or as the first line
 of an unencoded plain-text body, is accepted and the key is removed before
-delivery, archiving and digesting. A key inside a base64 or quoted-printable
-part is neither honored nor stripped; use the header form.
+delivery, archiving and digesting. The removal covers the first line of
+every text part: the `text/html` alternative and any other `text/*` part as
+well as the plain one, in 7bit/8bit, quoted-printable and base64 form
+(`crates/mail/tests/cook.rs`, `approved_line`, security finding F-11). A key
+inside a base64 or quoted-printable part is still not honored (it does not
+approve the post; use the header form) but it is no longer redistributed.
 
 Site-wide header checks live in `listmngr.toml`:
 
@@ -3330,6 +3438,12 @@ evaluation, and a stored pattern that no longer compiles holds the message
 naming the row instead of ignoring it. See `P2-CHAIN-RULES` in
 `docs/FEATURE_PARITY.md` for evidence and the full list of deliberate
 deviations.
+
+Owner patterns (address lists, header rows, topics, bans) are compiled once
+and cached for the life of the process, so a message costs matching, not
+compilation; a list near the 10,000-entry cap pays its compile cost on the
+first message only (`crates/pipeline/tests/regex_cache.rs`, security finding
+F-22).
 
 Rows are managed through Mailman's `header-matches` resource on both prefixes
 (`P2-HEADER-MATCHES-REST`): `GET`/`POST`/`DELETE /lists/{id}/header-matches`,
@@ -3933,7 +4047,9 @@ logs free of query strings: confirmation tokens may be entered in a URL or form.
   The response is the same whether or not the address already had an account:
   a verified account is neither recreated, changed nor mailed; an account that
   was never proven belongs to whoever proves the address, so a repeat signup
-  re-arms it with the new name and password; at most one verification mail
+  re-arms only its verification (the existing name, locale and password are
+  kept, because the mailed token is not bound to a credential: audit F-02,
+  `crates/db/tests/signup_rearm_credential.rs`); at most one verification mail
   per address per hour. Password strength, name and mailbox validation are the
   same as everywhere else, and the whole write — account, credential, token,
   mail — is one audited transaction (`user.signup`, then `address.verify`).
@@ -3961,15 +4077,25 @@ logs free of query strings: confirmation tokens may be entered in a URL or form.
   at most 256 characters and free of control characters; the language must be
   a shipped catalog (`en`, `vi`); the zone must be an IANA name.
 - `/web/account/addresses`: the account's addresses, primary first. Adding one
-  links it unverified and mails a token (the same `/web/verify` flow as
-  signup); an address another account owns links nothing and mails nothing,
-  and the page looks the same either way. Any verified address can become
+  mails a token (the same `/web/verify` flow as signup) and links nothing: a
+  new or unowned address stays unowned, with its `verified_on` untouched, and
+  the requesting account is recorded on the token (`claimant_user_id`,
+  migration `0056`). Only the mailbox owner using the token links the address
+  to that account and verifies it, in one statement, and only while the
+  address is still unowned (audit F-10); until then it widens no reader (the
+  own export names only verified links) and does not block the mailbox
+  owner's own signup, which voids the pending request. An address another
+  account owns links nothing and mails nothing, and the page looks the same
+  either way. Any verified address can become
   primary and can be used to log in. Removing an address unlinks it and
   forgets its verification — whoever claims it next must prove it again — but
   keeps the address row and its list subscriptions, which still deliver to
   that mailbox. The primary address and the last verified address cannot be
   removed. Every write is one audited transaction (`address.add`,
-  `address.primary`, `address.remove`).
+  `address.primary`, `address.remove`). The Chromium harness adds a second
+  address and sees the reloaded page still list the primary alone; the
+  harness then finds that address unowned and unverified, with one live
+  token naming the browser account as claimant.
 - `/web/account/tokens`: the account's API tokens — name, scopes, binding,
   expiry, last use, revoke — and a form to mint one. Scope follows authority,
   because the API authorizes on the token alone: a list owner may only choose
@@ -3998,7 +4124,15 @@ logs free of query strings: confirmation tokens may be entered in a URL or form.
   and a response for another origin or a stale challenge is refused. "Sign in
   with a passkey" on the login page is passwordless and needs no further
   step — user verification on the device is the second factor — so a passkey
-  also satisfies `security.require_2fa_for`. Removal needs the password. These
+  also satisfies `security.require_2fa_for`. The policy is met by how the
+  *session* was established, not by what the account has enrolled (audit
+  F-18): a session counts only when it carries `web_sessions.second_factor`
+  (migration `0057`), set by a passkey sign-in, by the second step (`totp`
+  or `recovery`), and by the confirmation of a TOTP or the registration of a
+  passkey made in that very session. A password-only or OIDC-only sign-in of
+  an owner who merely has a passkey enrolled is signed in but stays gated
+  until they sign in with the passkey (sessions that predate the migration
+  carry no mark and are gated the same way). Removal needs the password. These
   two pages are the only ones that load a script: `/web/passkeys.js`,
   first-party, with a CSP of `script-src 'self'; connect-src 'self'`; every
   form still works without it, and the button is hidden until it runs. The
@@ -4071,10 +4205,39 @@ password check draws from — login, password change, reset confirmation,
 deletion, and the second-factor management forms; it was previously fixed at
 five a minute regardless of configuration.
 
+The in-memory rate limiter (`RateLimiter` in `crates/api/src/lib.rs`) is bounded:
+it keeps at most 100 000 live buckets. When the map is full and a new key
+arrives, buckets whose window has elapsed are swept first; if it is still full
+the new key is refused with `Retry-After` of one window. Existing keys keep
+working. Unit test `rate_limiter_tests::expired_buckets_are_reclaimed_and_the_map_is_capped`.
+
+That budget is per principal, not one bucket for the site. `POST /web/login`
+draws from two buckets at the login budget, `web-login:ip:<socket peer>` and
+`web-login:account:<trimmed, lower-cased email>`, so an anonymous client that
+exhausts its own allowance (or guesses one account) cannot make other clients'
+valid logins answer 429. The signed-in password forms (password change, account
+deletion, TOTP recovery codes and disable, passkey removal, OIDC unlink) use
+`web-login:user:<user id>`. Every password check also draws from a global Argon2
+ceiling of 60 times the login budget. The browser pre-auth buckets
+(`web-session-issue`, `web-totp`, `web-passkey`, `web-oidc`, `web-reset`,
+`web-signup`, `web-verify`, `public-workflows`) are suffixed with the socket
+peer address (`X-Forwarded-For` is still ignored; behind a reverse proxy the
+peer is the proxy, so the per-account and per-user keys are the controls that
+hold there). Tests: `crates/api/tests/webui/rate_buckets.rs`.
+
 Sessions use opaque random credentials, hashed storage, independent CSRF secrets,
 rotation at login, server-side logout revocation and password-version checks.
 Cookies are HttpOnly, SameSite=Strict, Path=/web, and Secure on HTTPS. Authenticated
-sessions expire after eight hours; anonymous forms after thirty minutes. Every
+sessions are bounded by `web.session_idle` (default `12h`: use extends it) and
+`web.session_absolute` (default `7d`: the hard limit from sign-in), both
+parsed and validated by `Config::load` (a positive duration `Ns`/`Nm`/`Nh`/`Nd`,
+at most `365d`, absolute not shorter than idle; a bad value refuses to start;
+audit F-17, `crates/db/tests/session_lifetime.rs`,
+`crates/core/tests/domain.rs`). The idle deadline is extended on use, but only
+once a quarter of the window has passed since the last extension, so the
+effective idle limit is between three quarters of and the full
+`web.session_idle`. These replace the former fixed eight hours; anonymous forms
+still last thirty minutes and a pending second step ten. Every
 form POST requires both a session-bound CSRF secret and the exact configured
 Origin. The `strict-origin` referrer policy strips paths/queries while retaining
 Chromium's same-origin form Origin; accepting `Origin: null` is not a workaround.

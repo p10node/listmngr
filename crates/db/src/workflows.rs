@@ -171,6 +171,19 @@ pub(crate) async fn lock(tx: &mut Transaction<'_, Any>) -> Result<()> {
         .map_err(db_error)?;
     Ok(())
 }
+/// Whether the system already verified this mailbox (a confirmed token, a
+/// verified account address), so a bare envelope sender may act for it.
+async fn address_is_verified(tx: &mut Transaction<'_, Any>, address: &Address) -> Result<bool> {
+    let verified: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM addresses WHERE email=$1 AND verified_on IS NOT NULL",
+    )
+    .bind(&address.email)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    Ok(verified > 0)
+}
+
 impl<'a> WorkflowRepo<'a> {
     /// Use the canonical post-lock clock for command lease authority.
     #[must_use]
@@ -352,21 +365,30 @@ impl<'a> WorkflowRepo<'a> {
         {
             return self.commit_command(tx, lease, now_ms).await;
         }
+        // An e-mail command (`lease` present) is authorised by nothing but
+        // the unauthenticated envelope sender, so `open` waives moderation
+        // only for an address the system already verified; any other mailbox
+        // is sent the confirmation token like the `confirm` policy.
+        let proven =
+            lease.is_none() || policy != "open" || address_is_verified(&mut tx, &address).await?;
         // The per-address hourly cooldown bounds what an unauthenticated
-        // request can produce: a confirmation mail, or a row in the
-        // moderator's queue. An `open` list produces neither — it acts on
-        // the roster — so the cooldown does not apply there; and a request
-        // the mailbox has answered (its token spent) no longer counts, so a
-        // member who has just confirmed a join can ask to leave again.
-        if policy != "open" {
-            let recent:i64=sqlx::query_scalar("SELECT COUNT(*) FROM subscription_workflows WHERE list_id=$1 AND email=$2 AND consumed=0 AND created_at>$3").bind(list.as_str()).bind(&address.email).bind(now_ms.saturating_sub(3_600_000)).fetch_one(&mut *tx).await.map_err(db_error)?;
-            if recent > 0 {
-                return self.commit_command(tx, lease, now_ms).await;
-            }
-        }
-        let updated=sqlx::query("UPDATE subscription_rate SET requests=CASE WHEN window_start<=$1 THEN 1 ELSE requests+1 END,window_start=CASE WHEN window_start<=$1 THEN $2 ELSE window_start END WHERE id=1 AND (window_start<=$1 OR requests<100)")
-            .bind(now_ms.saturating_sub(60_000)).bind(now_ms).execute(&mut *tx).await.map_err(db_error)?;
-        if updated.rows_affected() == 0 {
+        // request can produce: a confirmation mail, a row in the moderator's
+        // queue, or (e-mail commands on an `open` list) an immediate roster
+        // change. A request the mailbox has answered (its token spent) no
+        // longer counts, so a member who has just confirmed a join can ask
+        // to leave again. The public API route (no lease) keeps `open`
+        // exempt, as it acts for the caller's own request.
+        if request_throttled(
+            &mut tx,
+            list,
+            &address,
+            &policy,
+            action,
+            lease.is_some(),
+            now_ms,
+        )
+        .await?
+        {
             return self.commit_command(tx, lease, now_ms).await;
         }
         let mut secret = [0_u8; 32];
@@ -381,7 +403,7 @@ impl<'a> WorkflowRepo<'a> {
         // other rows keep its hash so the unique column stays populated by a
         // secret nobody was given.
         let state = match policy.as_str() {
-            "open" => "closed",
+            "open" if proven => "closed",
             "moderate" => "pending_moderation",
             _ => "pending_confirmation",
         };
@@ -919,7 +941,18 @@ pub(crate) async fn delete_member_with_goodbye(
     let Some(removed) = removed else {
         return Ok(false);
     };
-    if removed.try_get::<String, _>("role").map_err(db_error)? != "member" {
+    let role: String = removed.try_get("role").map_err(db_error)?;
+    if role == "owner" {
+        // Tokens bound to the list are owner authority: end the ones whose
+        // minter no longer owns it. The caller's audit event names the actor;
+        // the revocations are system-attributed.
+        let list: ListId = removed
+            .try_get::<String, _>("list_id")
+            .map_err(db_error)?
+            .parse()?;
+        crate::web_tokens::revoke_stale_list_tokens_tx(tx, &list, &AuditContext::system()).await?;
+    }
+    if role != "member" {
         return Ok(true);
     }
     let list: ListId = removed
@@ -1669,11 +1702,62 @@ fn invalid_token() -> Error {
     Error::Validation("invalid or expired confirmation".into())
 }
 
-// Indexed, capped, and committed with the request. Used tokens remain until
-// expiry so confirming cannot bypass the address cooldown.
+/// True when a subscription request is dropped silently: the per-address
+/// hourly cooldown, the bounded moderation queue or the site-wide rate window.
+async fn request_throttled(
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+    list: &ListId,
+    address: &Address,
+    policy: &str,
+    action: SubscriptionAction,
+    is_command: bool,
+    now_ms: i64,
+) -> Result<bool> {
+    if policy != "open" || is_command {
+        let recent:i64=sqlx::query_scalar("SELECT COUNT(*) FROM subscription_workflows WHERE list_id=$1 AND email=$2 AND consumed=0 AND created_at>$3").bind(list.as_str()).bind(&address.email).bind(now_ms.saturating_sub(3_600_000)).fetch_one(&mut **tx).await.map_err(db_error)?;
+        if recent > 0 {
+            return Ok(true);
+        }
+    }
+    if moderation_queue_refuses(tx, list, policy, &address.email, action).await? {
+        return Ok(true);
+    }
+    let updated=sqlx::query("UPDATE subscription_rate SET requests=CASE WHEN window_start<=$1 THEN 1 ELSE requests+1 END,window_start=CASE WHEN window_start<=$1 THEN $2 ELSE window_start END WHERE id=1 AND (window_start<=$1 OR requests<100)")
+        .bind(now_ms.saturating_sub(60_000)).bind(now_ms).execute(&mut **tx).await.map_err(db_error)?;
+    Ok(updated.rows_affected() == 0)
+}
+
+/// Whether a `moderate` list takes no new parked request: one is already
+/// undecided for this (address, action), or the list holds the maximum.
+async fn moderation_queue_refuses(
+    tx: &mut Transaction<'_, Any>,
+    list: &ListId,
+    policy: &str,
+    email: &str,
+    action: SubscriptionAction,
+) -> Result<bool> {
+    if policy != "moderate" {
+        return Ok(false);
+    }
+    let parked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription_workflows WHERE list_id=$1 AND state='pending_moderation'")
+        .bind(list.as_str()).fetch_one(&mut **tx).await.map_err(db_error)?;
+    let same: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription_workflows WHERE list_id=$1 AND email=$2 AND action=$3 AND state='pending_moderation'")
+        .bind(list.as_str()).bind(email).bind(action.name()).fetch_one(&mut **tx).await.map_err(db_error)?;
+    Ok(same > 0 || parked >= MAX_PENDING_MODERATION)
+}
+
+/// Most undecided requests a `moderate` list parks; later ones are dropped.
+pub const MAX_PENDING_MODERATION: i64 = 1_000;
+/// How long a request waits for a moderator before it lapses.
+const PENDING_MODERATION_TTL_MS: i64 = 30 * 24 * 3_600_000;
+
+// Capped and committed with the request. Used tokens remain until expiry so
+// confirming cannot bypass the address cooldown. A request parked for a
+// moderator outlives the 24 h token window and lapses after
+// PENDING_MODERATION_TTL_MS counted from its creation.
 async fn cleanup_expired(tx: &mut Transaction<'_, Any>, now_ms: i64) -> Result<()> {
-    let deleted=sqlx::query("DELETE FROM subscription_workflows WHERE id IN (SELECT id FROM subscription_workflows WHERE expires_at<=$1 AND state<>'pending_moderation' ORDER BY expires_at,id LIMIT 100)")
-        .bind(now_ms).execute(&mut **tx).await.map_err(db_error)?.rows_affected();
+    let deleted=sqlx::query("DELETE FROM subscription_workflows WHERE id IN (SELECT id FROM subscription_workflows WHERE (expires_at<=$1 AND state<>'pending_moderation') OR (state='pending_moderation' AND created_at<=$2) ORDER BY expires_at,id LIMIT 100)")
+        .bind(now_ms).bind(now_ms.saturating_sub(PENDING_MODERATION_TTL_MS)).execute(&mut **tx).await.map_err(db_error)?.rows_affected();
     if deleted > 0 {
         Database::record_tx_with_context(
             tx,

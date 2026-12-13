@@ -1,5 +1,12 @@
 # Architecture
 
+## Rate limiter state is bounded
+
+`RateLimiter::check` caps its `DashMap` at `MAX_KEYS` (100 000) buckets:
+at the cap it `retain`s only unexpired buckets, and refuses a still-unknown key
+for one window if the map remains full, so unauthenticated peer-keyed requests
+cannot grow process memory without bound.
+
 ## 1.2.1 — bounded local acceptance verified
 
 The version is `[workspace.package] version` and the `version` beside
@@ -200,6 +207,17 @@ file is proved loadable), `records`, `dns` (the doctor's resolver,
 `txt_lookup`, the `p=` tag compared without whitespace; `doctor::Failure`
 for exit 12); `Command::Dkim` runs without a database.
 `webui_domains::dkim_records` is unchanged and now lists every selector.
+
+## Rate buckets per principal
+
+`stamp_peer` (outermost layer of `router`) writes the TCP socket peer into a
+private request header, replacing any client-supplied value, and
+`peer_key` reads it back (`unknown` when the listener has no connect info).
+`AppState::pre_auth_check(bucket, headers)` keys the browser pre-auth buckets
+`<bucket>:<peer>`; `AppState::password_check(principal)` draws from
+`web-login:<principal>` and then from `web_login_global`
+(`RateLimiter::scaled(WEB_LOGIN_GLOBAL_FACTOR)`, 60x the login budget);
+`password_check_user` keys signed-in forms by the session's user id.
 
 ## Loop and abuse rules — bounded local acceptance verified
 
@@ -727,8 +745,11 @@ client with no redirects, the configured timeout, `User-Agent:
 listmngr` and `resolve_to_addrs(host, found)` so the connection goes
 to what was checked, and posts the payload with the `X-Listmngr-*`
 headers and `signature(secret, timestamp, body)` = `sha256=` HMAC of
-`timestamp.body`. A resolution failure and a transport error are
-transient; the error text is reqwest's, which names the URL and never
+`timestamp.body`. Every refusal before a connection (no host, a failed
+lookup, no address, a private target) is the one permanent
+`UNUSABLE_TARGET` outcome with the reason only in a debug log, so the delivery
+row the owner reads is no resolver oracle; a transport error is
+transient, and its text is reqwest's, which names the URL and never
 a header or the body. `listmngr_core::metrics::Metrics` gained
 `webhook_deliveries` (`delivered`/`retried`/`failed`).
 
@@ -814,6 +835,11 @@ English otherwise, per message. Every bundle also carries the generated
 list and member language pickers use. `notices::recipient_language` and
 `delivery` choose with `choose_notice`.
 
+`assign_scope` in `crates/api/src/templates.rs` refuses a `Source::File` URI
+unless the caller's token is unbound with the `admin` scope (`file://` reads a
+host file at send time), after the name and URI validation and before any
+write.
+
 Bodies: `listmngr_mail::templates::builtin_language(name, language)` →
 `(body, served language)` tries this project's `vi`, else
 `templates_mailman::builtin(language, name)` (generated, one `include_str!`
@@ -878,7 +904,10 @@ JSON strings), and each held message as a pickled
 `render_message` writes back the way Python's generator would (headers,
 `Header` chunks, preamble, boundaries, epilogue). A held message the
 store cannot give — no `--var-dir`, no file — is a warning on the `Site`
-and left behind. `listmngr import3 --db URL [--var-dir DIR]` is the
+and left behind. The `message.path` of a source row is untrusted: only
+plain relative components are joined onto `var/messages` (`store_file`);
+an absolute path or one with `..` is a warning and the message is left
+behind, so a row cannot make the importer read a file outside the store. `listmngr import3 --db URL [--var-dir DIR]` is the
 command; `--rest` and `--db` exclude each other, and a database nobody
 can open exits `11` with the URL's userinfo scrubbed.
 
@@ -936,7 +965,12 @@ already held on that list, audits `moderation.import` — never
 migration; `WorkflowRepo::import_request_with_context` inserts a
 `subscription_workflows` row in `pending_moderation` with a token hash
 nobody holds, refuses a banned address, and audits
-`subscription.import`. `import3::plan` keeps only the requests whose
+`subscription.import`. `WorkflowRepo::request_owned` bounds the `moderate`
+queue: it skips the insert when an undecided `pending_moderation` row of the
+same (list, address, action) exists or the list already holds
+`MAX_PENDING_MODERATION` (1 000) of them, and `cleanup_expired` now also
+deletes `pending_moderation` rows created more than 30 days ago.
+`import3::plan` keeps only the requests whose
 `token_owner` is `moderator` and reports the confirmations the
 subscriber still owed, whose tokens belong to the other site.
 A member Mailman had `as_user` is then subscribed `SubscriptionMode::AsUser`,
@@ -1173,6 +1207,12 @@ an `IsolatedSchema`, in `scripts/test-postgres.sh`.
 
 ## Digest snapshot — bounded local acceptance verified
 
+The periodic sweep (`listmngr_runners::digests::tick`) isolates lists: a
+flush error for one list (an issue that will not render, say) is logged
+with the list id (`digest flush failed; posts retained`), that list's
+posts stay pending, and the sweep goes on to every later list. Only
+collection errors still end the tick.
+
 `listmngr_mail::digest` is a port of Mailman's two digesters
 (`mailman/runners/digest.py`, 3.3.10) rather than a layout of its own.
 `build` wraps the masthead (`wrap`, Mailman's
@@ -1244,7 +1284,8 @@ add_to_user_with_context` (create, adopt, or absorb) and
 `UserRepo::set_preferred_address_with_context` and `create_with_context`
 adopting a bare subscriber's address; `MemberRepo::all` and a patchable
 `moderation_action`; `ListRepo::delete_tx` removing the list's
-`moderation_log` and `held_messages`; and `ResponseAction` renamed to
+`moderation_log`, `held_messages` and bound `api_tokens` (`DomainRepo::delete_with_context`
+does the same for domain-bound tokens, since both foreign keys restrict); and `ResponseAction` renamed to
 Mailman's `RespondAndContinue` on the wire while the row keeps migration
 0037's `respond` under its CHECK constraint (`stored_response_action`,
 `response_action_from_stored`). `listmngr_pipeline::rules` names the two
@@ -1437,15 +1478,13 @@ enqueues into `Queue::In` through the same `enqueue` as LMTP intake and
 REST injection, with the context `{version, list_id, envelope_sender,
 message_id_hash, web_post: {user_id, address, reply}}`.
 
-In the runners, `policy_facts::WebPost::from_context` reads that object
-and `approve_web_post` sets `SenderChecks::is_approved` — the `approved`
-rule's fact — only when the envelope sender is the recorded address, the
-address is not banned, and the member's effective moderation action
-(their own override, else the list's `default_member_action`) is `defer`
-or `accept`; `processor::admit_post` applies it after `gather_context`,
-so the posting chain, the pipeline, delivery and archiving are otherwise
-unchanged. The `Approved:` header path and its moderator-password check
-are untouched.
+In the runners the `web_post` context object is not consulted for
+admission: a web post is the verified member's own mail (envelope sender
+the recorded address) and takes the ordinary posting chain, so emergency
+moderation, header rules, `max_message_size` and the site posting-rate
+limit apply to it. `SenderChecks::is_approved` is set only by a verified
+`Approved:` moderator key (`gather_context`); there is no web shortcut to
+it (security finding F-23).
 
 ## Archive interactions — bounded local acceptance verified
 
@@ -1540,7 +1579,9 @@ completes (in `spawn_blocking`), commits when the batch is due and on
 shutdown; the API opens a reader lazily (`AppState::search_index`) once
 `meta.json` exists and otherwise searches the database. `listmngr archive
 reindex` (`crates/cli/src/archive.rs`) clears and rebuilds through
-`reindex`. The `ordered-float` transitive dependency is pinned to 5.4.0 in
+`reindex`. `select_messages` (`crates/api/src/webui_archive.rs`) calls
+`ArchiveRepo::browser_authorize` before it touches the index, so archive policy
+decides before any hit or total can be produced. The `ordered-float` transitive dependency is pinned to 5.4.0 in
 `Cargo.lock` for the 1.88 toolchain.
 
 ## Archive rendering — bounded local acceptance verified
@@ -1638,6 +1679,9 @@ the domain template set and delete through `TemplateRepo::set_body_tx` and
 `delete_tx`) are one browser write transaction each. Domain template
 resolution for the editor is `templates::resolve_domain_tx` (domain scope,
 then site, then built-in), a sibling of the list and site resolvers.
+`browser_user_update` also revokes the demoted account's tokens in its
+transaction (`token.revoke` per token): unbound, domain-bound, and list-bound
+tokens whose list the account does not own as a verified member owner.
 `listmngr_mail::dkim::SigningKeys::dns_record` derives the public key of a
 configured signing key (`rsa` PKCS#8 or PKCS#1 DER after the same file
 checks as `load`) and returns the `<selector>._domainkey.<domain>` name with
@@ -1671,6 +1715,8 @@ before it issues one, and the create handler maps `Conflict`/`NotFound`/
 `Validation` to inline refusals and `Forbidden` to a 403. `Pagination::filtered`
 keeps an encoded query string on page links. The create form renders through
 a `control` macro shared with no other page yet.
+
+`browser_domain_owner_add` resolves the grantee inside the server-owner transaction with `SELECT user_id FROM addresses WHERE email=$1 AND user_id IS NOT NULL AND verified_on IS NOT NULL` instead of `UserRepo::get_by_email`, which accepts any linked row (audit F-16): an authority grant must never land on an account that has not proven the mailbox.
 
 ## Moderator queues — bounded local acceptance verified
 
@@ -1706,6 +1752,8 @@ member address, so the list's policy and the `pre_*`/invitation flags mean
 what they mean on the REST API, and `MemberRepo::subscribe_with_context`
 for the other roles; each address commits on its own and reports its
 outcome, so a refused address never rolls back the accepted ones.
+
+For the other roles, `browser_mass_subscribe` hands `pre_verified` to `subscribe_with_context` only when the address does not exist yet (audit F-01): the flag asserts the new subscription's confirmation, never the account-level proof in `addresses.verified_on` of an existing address.
 
 The roster page is the first progressive enhancement: `Shell::with_htmx`
 loads the vendored `htmx.min.js` (and, through `scripted`, widens the CSP
@@ -1788,8 +1836,12 @@ applies. Registration requests `residentKey: required`,
 `userVerification: required` and credential protection without enforcement;
 verification pins the origin to `site.base_url`. A login rotates the anonymous
 session into a signed-in one in the same transaction as the counter update and
-the `web.login` audit event, and `browser_second_factor_missing` counts a
-passkey as a second factor. The browser side is `crates/web/assets/passkeys.js`
+the `web.login` audit event, and the session is marked
+`web_sessions.second_factor = 'passkey'`. `browser_second_factor_missing`
+requires an enrolled factor *and* that mark on the current session (audit F-18;
+migration `0057`): the mark is also set by `browser_second_factor` (`totp` or
+`recovery`), by `browser_totp_confirm` and by passkey registration for the
+session that just proved the factor, and never by the password or OIDC doors. The browser side is `crates/web/assets/passkeys.js`
 using `PublicKeyCredential.parseCreationOptionsFromJSON` and `toJSON()`; the
 handlers read the CSRF token from an `X-CSRF-Token` header and apply the same
 Origin check as forms. Tests drive the ceremonies with a software ES256
@@ -1844,6 +1896,22 @@ audit event are written, shared with the CLI path; the secret exists in the
 result and nowhere else. Revocation is an ownership-guarded `UPDATE` with its
 `token.revoke` audit event.
 
+`authorize_domain` confines a list-bound token to its list: it may read the
+domain record its list belongs to, but a write scope is refused, and
+`domain_owners` additionally refuses any list binding. Domain-level state
+(template URIs, the owner roster, the domain itself) is domain/server
+authority.
+
+Because authorization reads the token alone, authority is ended at the role
+change instead: `web_tokens::revoke_stale_list_tokens_tx` revokes the live
+tokens bound to a list whose user is neither a verified server owner nor a
+verified owner of that list (the `OWNED` predicate), one `token.revoke` event
+each, in the transaction of the change. It runs from `delete_member_with_goodbye`
+(an owner membership removed: REST delete, leave, unsubscribe, list delete),
+`MemberRepo::update_with_context` (an owner's role patched) and
+`browser_member_options`. Not covered: an address unverified or unlinked from
+its account.
+
 ## The operator's account — bounded local acceptance verified
 
 `UserRepo::create_with_context` and `create_verified_with_context` share
@@ -1864,9 +1932,17 @@ round trip through a mailbox the site cannot reach yet
 
 `crates/db/src/web_addresses.rs` manages the reader's addresses under
 `browser_write_tx` + `browser_user_tx`. Adding shares `issue_verification`
-with signup (token row, hourly cooldown, site notice) and links an address
-nobody owns while clearing any earlier `verified_on`, because verification is
-proof for *this* account; an address another account owns commits nothing.
+with signup (token row, hourly cooldown, site notice) but links nothing and
+touches no `verified_on` (audit F-10): a new or unowned address stays
+`user_id NULL` and the requester travels on the token (`account_tokens.claimant_user_id`,
+migration `0056`). `browser_verify_address` then sets `user_id` to the claimant
+and `verified_on` in one `UPDATE … WHERE user_id IS NULL OR user_id = claimant`,
+so a mailed token never moves an address another account took meanwhile; zero
+rows is an invalid token. Signup's `claim_account` deletes unconsumed claimant
+tokens of an address it links, so a pending request neither blocks nor
+outlives the mailbox owner's own signup. `export_user` counts an address link
+only when `verified_on` is set. An address another account owns commits
+nothing.
 Removal unlinks (`user_id = NULL`) and clears `verified_on`, deletes the
 address's pending tokens and keeps memberships, which reference the address
 row with `ON DELETE RESTRICT` anyway. Signup's `claim_account` applies the
@@ -1896,7 +1972,7 @@ layer redacts the `password` value as it does for every credential event.
 before the writer reservation; inside `browser_write_tx` the anonymous session
 that anchors the CSRF token is re-checked on the writer's own connection, the
 address row decides what the signup is (`claim_account`: create; link an
-address nobody owns; re-arm an account that was never proven; or, for an
+address nobody owns; re-arm the verification of an account that was never proven without touching its name, locale or credential (audit F-02: the token is not bound to a credential, so a stranger's repeat signup must not replace the password the first signer's mailbox proof will activate); or, for an
 address a verified account owns, do nothing), a 32-byte token is issued into
 `account_tokens` (migration `0044`, digest only, 24-hour expiry, one per
 address per hour) and mailed through `site_notices().enqueue_tx`, and one
@@ -1942,6 +2018,15 @@ opens: the profile locale when it names a shipped catalog, else what
 failure page and the compatibility archive path keep the browser negotiation.
 
 ## Session inventory — bounded local acceptance verified
+
+Signed-in session lifetime (audit F-17): `Database::with_session_limits` carries
+`web.session_idle` / `web.session_absolute` (parsed by `WebConfig::session_limits_ms`
+at `Config::load`, wired in `router`). Every signed-in insert sets
+`expires_at = now + min(idle, absolute)` (`signed_in_expiry_ms`), and
+`Database::web_session` slides `expires_at` to `min(now + idle, created_at + absolute)`
+on use, with a best-effort `UPDATE` only after a quarter of the idle window, so a
+session can never outlive `created_at + absolute` and every `expires_at > now`
+check in the repositories enforces both limits. No schema change.
 
 `web_sessions` rows carry an opaque `id` and a `created_at` since migration
 `0043`, so a reader can be shown their own sessions and name one for
@@ -2319,6 +2404,16 @@ REST paths, with the form normalizer parsing the float and the two booleans.
 
 ## P3-BOUNCE-PROBES — bounded acceptance verified
 
+`smtp_bounces::score` takes `trusted`: true for the server's own SMTP-time
+failure and for a report with a verified ENVID (`named.source ==
+"dsn_envid"`), false for the `verp`, `dsn` and `heuristic` sources, whose
+recipient comes from attacker-supplied data. At the threshold an untrusted
+bounce always sends a probe (with a seven-day token when
+`bounce_probe_lifetime_ms()` is `None`) and never calls `disable_member`; only
+`disable_after_probe`, which checks the stored token hash, disables on that
+path. The unsigned VERP address of PLAN section 5.2 remains a documented gap
+(security finding F-07).
+
 The threshold branch of `smtp_bounces::score` now forks on
 `Database::bounce_probe_lifetime_ms()`, which `serve` sets from
 `[mailman] bounce_probes` / `bounce_probe_lifetime_secs` (and the
@@ -2426,6 +2521,14 @@ workflow row and no audit event, finishing the job rather than retrying it.
 
 ## P3-SUBSCRIPTION-POLICY — bounded acceptance verified
 
+An e-mail `-join`/`-leave` is authorised only by the unauthenticated
+envelope sender, so `request_owned` (called with a lease) treats `open` as a
+moderation waiver, not as proof of the mailbox: the roster changes at once
+only when `addresses.verified_on` is set for that address; otherwise the
+request becomes `pending_confirmation` and the mailbox gets the token.
+The hourly per-(list, address) cooldown applies to `open` for these commands
+too. The public API route (no lease) is unchanged (security finding F-19).
+
 `subscription_workflows` gains `state`
 (`pending_confirmation` → `pending_moderation` → `closed`), which is the
 request's own lifecycle; `consumed` stays the confirmation token's flag. The
@@ -2508,7 +2611,8 @@ runner loop on a processing error, and the out runner per transaction
 (duration, completed/failed) and per delivery (recipient outcomes, and the
 acceptance-to-relay latency from `messages.created_at`). The API renders the
 registry plus queue gauges from `MailQueueRepo::stats`, cached five seconds
-in `AppState` because `/metrics` is unauthenticated.
+in `AppState` because `/metrics` is unauthenticated. `router` registers the
+route only when `config.observability.metrics` is true (404 otherwise).
 
 ## P2-VALIDATE-AUTHENTICITY — bounded acceptance verified
 
@@ -2802,6 +2906,15 @@ for posts. `/api/v1/system/pipelines` projects the registry as it is.
 
 ## P2-CHAIN-RULES — bounded acceptance verified
 
+Owner-supplied patterns (the `^` entries of the address lists
+`*_these_nonmembers`, `acceptable_aliases` and `dmarc_addresses`, header
+rules, topics, and bans) are compiled through
+`listmngr_pipeline::regex_cache::get_or_compile`, a process-wide table keyed
+by `(kind, pattern)` that also keeps a compile error. The shared `in` worker
+therefore compiles a pattern once, not once per message and recipient. The
+table holds at most 20,000 entries and starts over when full. The 10,000
+entries an address list accepts are unchanged (security finding F-22).
+
 The `default-posting-chain` follows Mailman 3's built-in chain (the
 `dmarc-mitigation` link came with `P2-VALIDATE-AUTHENTICITY`, the
 `news-moderation` link with `P6-NNTP-SETTINGS`): `dmarc-mitigation` →
@@ -2824,8 +2937,12 @@ come from `listmngr_mail::facts` and `visible_recipients`, so the pipeline
 never parses MIME. `Approved:` keys are verified in the runner against the
 list's Argon2id `moderator_password` and stripped by `cook_post` — the shared
 path for delivery, archive and digest — from both the header spellings and an
-unencoded first body line; an encoded body-line key is ignored rather than
-risk leaking it.
+first body line of every text part (plain, HTML and other `text/*`
+alternatives; byte-for-byte for unencoded and quoted-printable parts,
+decode-and-re-encode for base64). Only an unencoded first line of the first
+plain part is *recognized* as a key (`approved_key`); an encoded key never
+approves a post but is still removed from every copy that leaves the list
+(security finding F-11).
 
 The `header-match` chain is dynamic: it evaluates the list's rows in position
 order with the same bounded, case-insensitive regex compilation the repository
@@ -4123,6 +4240,10 @@ was executed during integration. Existing fixture unit/DB/runner tests are
 permitted regression evidence; they do not establish live email-only acceptance
 or the broader Mailman product contract.
 
+## Bundled SQLite
+
+The SQLite engine is the amalgamation bundled by `libsqlite3-sys`. Because sqlx pins that crate below 0.39, the workspace (and the fuzz workspace) patch it to the vendored 0.39.1 copy in `vendor/libsqlite3-sys`, which bundles SQLite 3.54.0 and so carries the CVE-2026-119375 fix (RUSTSEC-2026-0459). The container build copies the whole tree, so no Dockerfile change is needed. Removal condition and the exact diff against the published crate: `vendor/README.md`.
+
 ## Dependency direction
 
 The intended direction is:
@@ -4399,7 +4520,7 @@ port of that service; LMTP stays unpublished.
 
 The Docker builder uses a pinned Alpine Rust image and emits a musl-linked release binary. The final `scratch` image contains the binary and CA roots only, runs as numeric UID/GID 1000 (which owns `/var/lib/listmngr`, so the map volume mounted there is writable), drops capabilities in Compose, and does not need a shell or `curl`. The systemd alternative uses the same non-root trust boundary plus syscall, address-family, kernel, device, home, and filesystem restrictions.
 
-The builder also pins `musl` and `musl-dev` to `1.2.5-r12`: the Rust base includes a compiler but not the C headers required by `ring` and bundled SQLite. Package tools/headers remain outside the runtime image. The real-client acceptance harness (`scripts/test-mailmanclient.py`) uses a separate loopback process and disposable SQLite database, while `scripts/test-postgres.sh` independently exercises PostgreSQL CRUD, schema, authorization, queue, held, and attempt contracts; see the evidence ledger for which checkpoint passed. CI runs these behavioral probes in addition to Rust and anti-stub gates.
+The builder also pins `musl` and `musl-dev` to `1.2.5-r13`: the Rust base includes a compiler but not the C headers required by `ring` and bundled SQLite. Package tools/headers remain outside the runtime image. The real-client acceptance harness (`scripts/test-mailmanclient.py`) uses a separate loopback process and disposable SQLite database, while `scripts/test-postgres.sh` independently exercises PostgreSQL CRUD, schema, authorization, queue, held, and attempt contracts; see the evidence ledger for which checkpoint passed. CI runs these behavioral probes in addition to Rust and anti-stub gates.
 
 The real-client harness feeds its fixture password through stdin. The PostgreSQL-only gate uses `domains ls` after migration to check repository access; it deliberately does not invoke the HTTP `status` command without a running server. CLI network fixtures exercise both address families, unhealthy/not-ready/timeout outcomes, proxy isolation, and redirect rejection independently of a database.
 
