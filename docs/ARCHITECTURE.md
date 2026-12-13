@@ -2632,6 +2632,19 @@ seeded `TxtCache` implementing `mail-auth`'s `ResolverCache`, which is how
 the tests exercise real DKIM verification of an owned key and the RFC 9989
 tree walk without a network.
 
+The SPF client is `authenticity::received_client` of the topmost
+`Received:` hop: the bracketed literal of the comment after the first word
+(Postfix `from HELO (rdns [IP])`, Exim `from rdns ([IP] helo=…)`), a `helo=`
+value skipped, else the first word when it is a literal (Exim
+`from [IP] (helo=…)`); the first word, which may be the client's own
+greeting, is never read for an address when the comment has one. Behind
+LMTP the front MTA wrote that hop. The inbound SMTP listener writes its own:
+`run_acceptor` passes the accepted socket's address to
+`lmtp::serve_session_from`, and in SMTP the session puts
+`Received: from HELO (unknown [IP]) by HOST (listmngr) with ESMTP; DATE`
+above the received bytes before the handler sees them (`Session::trace`;
+`helo_name` keeps only a plain host name).
+
 The chain now starts with Mailman's `dmarc-mitigation` link. The rule
 reads three list facts and one sender fact, tags `EvalState.tags` with
 `dmarc` for the handler, and jumps to the `DmarcMitigation` chain kind only

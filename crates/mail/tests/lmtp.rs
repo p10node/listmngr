@@ -1,5 +1,5 @@
 use listmngr_mail::lmtp::{
-    LmtpHandler, Protocol, RecipientOutcome, serve_session, serve_session_as,
+    LmtpHandler, Protocol, RecipientOutcome, serve_session, serve_session_as, serve_session_from,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -846,4 +846,66 @@ async fn smtp_mode_reports_a_refusal_and_an_oversized_message_once() {
     send_line(&mut client, "NOOP").await;
     assert_eq!(read_reply(&mut client).await, "250 2.0.0 ok\r\n");
     assert!(inspect.deliveries().is_empty());
+}
+
+/// RFC 5321 §4.4: SMTP straight from the network writes its own `Received:`
+/// hop, from the socket's address, above whatever the sender supplied; the
+/// authenticity checks read the client from that hop. LMTP adds none (the
+/// front MTA wrote it).
+#[tokio::test]
+async fn smtp_mode_writes_its_own_received_hop_from_the_socket_address() {
+    for (protocol, peer, expect_hop) in [
+        (Protocol::Smtp, "192.0.2.25", true),
+        (Protocol::Smtp, "2001:db8::25", true),
+        (Protocol::Lmtp, "192.0.2.25", false),
+    ] {
+        let mut handler = FakeHandler::new();
+        let inspect = handler.clone();
+        let (mut client, server) = tokio::io::duplex(8192);
+        let peer: std::net::IpAddr = peer.parse().unwrap();
+        let _task = tokio::spawn(async move {
+            serve_session_from(protocol, server, Some(peer), &mut handler)
+                .await
+                .unwrap();
+        });
+        read_reply(&mut client).await;
+        let greeting = if protocol == Protocol::Smtp {
+            "EHLO"
+        } else {
+            "LHLO"
+        };
+        send_line(&mut client, &format!("{greeting} [198.51.100.66]")).await;
+        read_reply(&mut client).await;
+        send_line(&mut client, "MAIL FROM:<alice@example.invalid>").await;
+        assert!(read_reply(&mut client).await.starts_with("250 "));
+        send_line(&mut client, "RCPT TO:<list@example.invalid>").await;
+        assert!(read_reply(&mut client).await.starts_with("250 "));
+        send_line(&mut client, "DATA").await;
+        assert!(read_reply(&mut client).await.starts_with("354 "));
+        send_line(
+            &mut client,
+            "Received: from forged (forged [198.51.100.66])",
+        )
+        .await;
+        send_line(&mut client, "Subject: over smtp").await;
+        send_line(&mut client, "").await;
+        send_line(&mut client, "body").await;
+        send_line(&mut client, ".").await;
+        assert!(read_reply(&mut client).await.starts_with("250 "));
+        let data = inspect.deliveries()[0].2.clone();
+        let sent: &[u8] =
+            b"Received: from forged (forged [198.51.100.66])\r\nSubject: over smtp\r\n\r\nbody\r\n";
+        let named = listmngr_mail::authenticity::received_client(&data).map(|client| client.ip);
+        if expect_hop {
+            assert!(
+                data.starts_with(b"Received: from "),
+                "{}",
+                String::from_utf8_lossy(&data)
+            );
+            assert!(data.ends_with(sent));
+            assert_eq!(named, Some(peer), "{}", String::from_utf8_lossy(&data));
+        } else {
+            assert_eq!(data, sent);
+        }
+    }
 }

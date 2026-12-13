@@ -875,7 +875,9 @@ experimental and bare: no `STARTTLS`, no `AUTH`, no greylisting or
 reputation checks, no DSNs for a partly taken message, and it must not
 share an address with `lmtp_listen`. Listening on port 25 needs the
 capability or a port redirect the systemd unit does not grant; a
-front MTA remains the recommended deployment.
+front MTA remains the recommended deployment. Every message it accepts
+carries its own `Received:` hop first, naming the connecting address
+(RFC 5321 §4.4).
 
 ## Webhooks on the web (`P6-WEBHOOKS-WEB`) — bounded local acceptance verified
 
@@ -3119,8 +3121,28 @@ authenticity_checks = true   # uses the system resolver
 ```
 
 The client IP for SPF comes from the first `Received:` header, which your
-MTA writes. See `P2-VALIDATE-AUTHENTICITY` in `docs/FEATURE_PARITY.md`;
+MTA writes, or which the experimental inbound SMTP listener writes itself.
+See `P2-VALIDATE-AUTHENTICITY` in `docs/FEATURE_PARITY.md`;
 `[mta.arc]` (`P6-ARC-SEAL`, above) seals deliveries with these results.
+
+**Security audit lead (client identity from `Received:`).** The address is
+the one the MTA took from the socket, never one the client chose. Postfix
+writes `from HELO (rdns [IP])`, where the first word is the client's own
+`HELO`, and a client could greet with `EHLO [198.51.100.66]`; the first
+bracket in the header was read, so that client chose the IP its SPF was
+checked against. The literal is now read from the comment after the first
+word, skipping an Exim `helo=` value, and from the first word only when the
+comment has none (Exim with no reverse name, `from [IP] (helo=…)`). The
+inbound SMTP listener, with no MTA in front, now writes its own hop on
+every accepted message, as RFC 5321 §4.4 requires, from the socket's
+address (`from HELO (unknown [IP])`, the greeting name printed only when it
+is a plain host name), so a hop the sender wrote is never the topmost.
+Evidence: `a_client_chosen_helo_never_names_the_client`
+(`crates/mail/src/authenticity.rs`, failed with `198.51.100.66` before the
+change), `smtp_mode_writes_its_own_received_hop_from_the_socket_address`
+(`crates/mail/tests/lmtp.rs`) and
+`the_inbound_smtp_listener_takes_list_mail_and_nothing_else`
+(`crates/runners/tests/inbound_smtp.rs`, a forged hop under the listener's).
 
 ## Delivery sizing and retries — bounded acceptance verified
 
