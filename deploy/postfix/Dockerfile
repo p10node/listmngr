@@ -5,7 +5,7 @@ FROM alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc
 # Exact package versions fail closed if removed from the Alpine repository and
 # must be upgraded through review. Alpine's Postfix has `regexp` and `lmdb`
 # tables, not `hash`; listmngr publishes `regexp` maps here.
-RUN apk add --no-cache postfix=3.10.13-r0 \
+RUN apk add --no-cache postfix=3.10.15-r0 \
     && addgroup -g 1000 listmngr \
     && adduser postfix listmngr
 COPY deploy/postfix/main.cf /etc/postfix/main.cf

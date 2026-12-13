@@ -52,6 +52,8 @@ mod passkeys;
 mod posting_limits;
 #[path = "webui/profile.rs"]
 mod profile;
+#[path = "webui/rate_buckets.rs"]
+mod rate_buckets;
 #[path = "webui/reset.rs"]
 mod reset;
 #[path = "webui/sessions.rs"]
@@ -2204,9 +2206,14 @@ async fn browser_left_the_database_consistent(db: &Database) {
             "one live reset token for the verified browser account",
         ),
         (
-            "SELECT COUNT(*) FROM addresses WHERE email='browser-second@example.com' AND verified_on IS NULL AND user_id IS NOT NULL",
+            "SELECT COUNT(*) FROM addresses WHERE email='browser-second@example.com' AND verified_on IS NULL AND user_id IS NULL",
             1,
-            "the added address is linked and unverified",
+            "the added address stays unlinked before the mailbox proof (audit F-10)",
+        ),
+        (
+            "SELECT COUNT(*) FROM account_tokens t JOIN addresses a ON a.id=t.address_id JOIN addresses c ON c.user_id=t.claimant_user_id WHERE t.purpose='verify_address' AND t.consumed_at IS NULL AND a.email='browser-second@example.com' AND c.email='browser@example.com'",
+            1,
+            "the request rides on the added address's live token, naming the browser account",
         ),
         (
             "SELECT COUNT(*) FROM api_tokens WHERE name='browser token' AND list_id='public.example.com' AND revoked_at IS NOT NULL",
@@ -2559,8 +2566,12 @@ async fn pg_authority_case(db: &Database, app: &axum::Router, review: bool, chan
         .unwrap();
     let expiry = chrono::Utc::now().timestamp_millis() + 1000;
     if change == "expiry" {
-        sqlx::query("UPDATE web_sessions SET expires_at=$1 WHERE user_id=$2")
+        // A used session slides its idle deadline, but never past
+        // `created_at + web.session_absolute` (7 d by default): age the row so
+        // the absolute cap is the deadline under test.
+        sqlx::query("UPDATE web_sessions SET expires_at=$1, created_at=$2 WHERE user_id=$3")
             .bind(expiry)
+            .bind(expiry - 7 * 24 * 60 * 60 * 1000)
             .bind(u.id.to_string())
             .execute(db.pool())
             .await
