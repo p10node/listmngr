@@ -39,10 +39,12 @@ Base images, GitHub Actions, and CI tools are pinned. `Cargo.lock`, `cargo deny`
 
 ### Audit exceptions
 
-Two advisories are recorded exceptions, each with its reason in `deny.toml`, and CI runs `cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387` with the same two ids; every other advisory blocks.
+Three advisories are recorded exceptions, each with its reason in `deny.toml`, and CI runs `cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620` with the same three ids; every other advisory blocks. Two unmaintained notices are also ignored in `deny.toml` (below); `cargo audit` reports them as warnings.
 
 - RUSTSEC-2023-0071 (`rsa`, Marvin timing attack on RSA *private-key* operations) has no fixed release. The only `rsa` use in this tree is `webauthn_rp` verifying RS256 passkey signatures with the credential's *public* key; listmngr holds no RSA private key. Remove the exception when a fixed `rsa` is available.
 - RUSTSEC-2026-0387 (`crypto-bigint` 0.5, timing variability in operations meant to be constant-time) is reached only through `webauthn_rp` 0.3.0, the latest release, which pins `p256`/`p384` 0.13 and so `elliptic-curve` 0.13. Both uses verify ECDSA signatures with a *public* key (passkey assertions; OpenID Connect ES256 tokens, which share the `p256` 0.13 line); no secret scalar is handled, so timing leaks nothing. Remove the exception when `webauthn_rp` moves to the 0.14 stack.
+- RUSTSEC-2026-0620 (`curve25519-dalek`, wrong results from scalar multiplication in the AVX-512 backend) is fixed only in 5.1; `curve25519-dalek` 4.1.3 is reached only through `webauthn_rp` 0.3.0 and its `ed25519-dalek` 2.2. In the 4.x line the AVX-512 backend is compiled only by a nightly compiler, and the workspace, the container builder and every release build use stable Rust 1.88.0, so no listmngr binary contains it (the fuzz harness builds on nightly and is never shipped). For Ed25519 passkey verification the advisory's worst case is a valid signature reported invalid. Remove the exception when `webauthn_rp` moves to `ed25519-dalek` 3.
+- RUSTSEC-2026-0543 and RUSTSEC-2026-0555 say `chrono` and `chrono-tz` are unmaintained, for every version; they name no vulnerability and no replacement release. `chrono` is the date type of the storage layer (`sqlx`), the API schema (`utoipa`) and the workspace crates, so moving to `jiff` or `time` is a reviewed change of its own. Remove both entries when that migration lands, and treat any vulnerability advisory against either crate as blocking.
 
 ### Patched dependency: bundled SQLite
 
