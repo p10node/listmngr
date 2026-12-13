@@ -83,13 +83,10 @@ fn value(state: &AppState, request: &PendingRequest) -> Value {
     let request_date = chrono::DateTime::from_timestamp_millis(request.requested_at)
         .map(|value| value.to_rfc3339())
         .unwrap_or_default();
-    let etag = format!(
-        "{:x}",
-        Sha256::digest(format!(
-            "{}|{}|{token_owner}",
-            request.id, request.requested_at
-        ))
-    );
+    let etag = listmngr_core::hex::lower(&Sha256::digest(format!(
+        "{}|{}|{token_owner}",
+        request.id, request.requested_at
+    )));
     let mut value = json!(RequestResponse {
         email: request.email.clone(),
         display_name: request.display_name.clone(),

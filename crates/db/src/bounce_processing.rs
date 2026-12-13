@@ -231,7 +231,7 @@ async fn disable_after_probe(
     now: i64,
 ) -> Result<Option<String>> {
     use sha2::Digest as _;
-    let hash = format!("{:x}", sha2::Sha256::digest(token.as_bytes()));
+    let hash = listmngr_core::hex::lower(&sha2::Sha256::digest(token.as_bytes()));
     let row = sqlx::query("DELETE FROM bounce_probes WHERE token_hash=$1 AND list_id=$2 RETURNING member_id, expires_at")
         .bind(&hash)
         .bind(list.as_str())

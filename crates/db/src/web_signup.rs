@@ -48,14 +48,14 @@ pub(crate) fn fresh_token() -> Result<(String, String)> {
         .map_err(db_error)?;
     Ok((
         URL_SAFE_NO_PAD.encode(secret),
-        format!("{:x}", Sha256::digest(secret)),
+        listmngr_core::hex::lower(&Sha256::digest(secret)),
     ))
 }
 
 /// The digest of a presented token, if it has the shape a mailed token has.
 pub(crate) fn token_digest(token: &str) -> Option<String> {
     let secret = URL_SAFE_NO_PAD.decode(token.trim()).ok()?;
-    (secret.len() == 32).then(|| format!("{:x}", Sha256::digest(secret)))
+    (secret.len() == 32).then(|| listmngr_core::hex::lower(&Sha256::digest(secret)))
 }
 
 fn invalid_token() -> Error {

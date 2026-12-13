@@ -106,5 +106,5 @@ impl FsMessageStore {
 }
 
 fn content_key(raw: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(raw))
+    listmngr_core::hex::lower(&Sha256::digest(raw))
 }

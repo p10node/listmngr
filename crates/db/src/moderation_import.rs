@@ -156,7 +156,7 @@ impl WorkflowRepo<'_> {
         let id = Uuid::now_v7().to_string();
         // A token nobody holds: the moderator decides, and no
         // confirmation can arrive for a request made elsewhere.
-        let hash = format!("{:x}", Sha256::digest(Uuid::now_v7().as_bytes()));
+        let hash = listmngr_core::hex::lower(&Sha256::digest(Uuid::now_v7().as_bytes()));
         let expires = imported
             .requested_at
             .checked_add(86_400_000)

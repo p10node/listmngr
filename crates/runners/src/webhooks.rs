@@ -8,7 +8,7 @@
 //! addresses found, so a name that changes between the check and the
 //! connection cannot steer a delivery somewhere private.
 use crate::delivery_policy::Backoff;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use listmngr_core::WebhooksConfig;
 use listmngr_db::Database;
 use listmngr_db::webhooks::{Delivery, Outcome, Webhook};

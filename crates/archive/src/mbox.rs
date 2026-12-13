@@ -147,7 +147,11 @@ pub fn prepare(list: &ListId, mut raw: Vec<u8>, now_ms: i64) -> Result<ImportIte
         _ => {
             use sha2::Digest as _;
             let digest = sha2::Sha256::digest(&raw);
-            let id = format!("<import.{:x}@{}>", digest, list.mail_host());
+            let id = format!(
+                "<import.{}@{}>",
+                listmngr_core::hex::lower(&digest),
+                list.mail_host()
+            );
             let mut with_id = format!("Message-ID: {id}\r\n").into_bytes();
             with_id.append(&mut raw);
             raw = with_id;

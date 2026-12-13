@@ -5,7 +5,7 @@
 //! for the Authorization Header" describes it, checked against the
 //! worked examples of that document.
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac as _};
+use hmac::{Hmac, KeyInit as _, Mac as _};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use sha2::{Digest as _, Sha256};
 
@@ -38,7 +38,7 @@ impl std::fmt::Debug for Credentials {
 /// Hex `SHA-256`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    listmngr_core::hex::lower(&Sha256::digest(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {

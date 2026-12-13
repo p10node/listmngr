@@ -3988,7 +3988,7 @@ pub(crate) async fn insert_token_tx(
     rand::rng().fill_bytes(&mut bytes);
     let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let token = format!("lm_{id}_{secret}");
-    let hash = format!("{:x}", Sha256::digest(secret.as_bytes()));
+    let hash = listmngr_core::hex::lower(&Sha256::digest(secret.as_bytes()));
     sqlx::query("INSERT INTO api_tokens(id,user_id,name,token_hash,scopes,list_id,domain_id,expires_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
         .bind(id.to_string()).bind(input.user.to_string()).bind(input.name).bind(hash).bind(input.scopes.join(" "))
         .bind(input.list_id.map(ToString::to_string)).bind(input.domain_id.map(|value| value.to_string()))
@@ -4127,7 +4127,7 @@ impl TokenRepo<'_> {
             .next()
             .filter(|value| !value.is_empty())
             .ok_or(Error::Authentication)?;
-        let hash = format!("{:x}", Sha256::digest(secret.as_bytes()));
+        let hash = listmngr_core::hex::lower(&Sha256::digest(secret.as_bytes()));
         let row=sqlx::query("SELECT user_id,token_hash,scopes,list_id,domain_id,expires_at,revoked_at FROM api_tokens WHERE id=$1").bind(id.to_string()).fetch_optional(&self.db.pool).await.map_err(db_error)?.ok_or(Error::Authentication)?;
         let stored: String = row.try_get("token_hash").map_err(db_error)?;
         if !bool::from(stored.as_bytes().ct_eq(hash.as_bytes()))

@@ -104,10 +104,7 @@ fn sender_link(id: &ListId, email: &str) -> String {
 /// The digest that names a sender's page and avatar, never the address.
 fn digest(email: &str) -> String {
     use sha2::Digest as _;
-    format!(
-        "{:x}",
-        sha2::Sha256::digest(email.trim().to_ascii_lowercase())
-    )
+    listmngr_core::hex::lower(&sha2::Sha256::digest(email.trim().to_ascii_lowercase()))
 }
 fn when(date_ms: Option<i64>) -> String {
     date_ms

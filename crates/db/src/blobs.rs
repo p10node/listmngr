@@ -134,7 +134,7 @@ impl BlobStore {
     /// The key `raw` is stored under: its SHA-256, hex.
     #[must_use]
     pub fn key(raw: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(raw))
+        listmngr_core::hex::lower(&Sha256::digest(raw))
     }
 
     /// Store `raw` under its key: the object first (for `fs` and `s3`),

@@ -2957,7 +2957,7 @@ async fn members_create(
                 Json(json!({
                     "token": token,
                     "token_owner": token_owner,
-                    "http_etag": format!("{:x}", Sha256::digest(&token)),
+                    "http_etag": listmngr_core::hex::lower(&Sha256::digest(&token)),
                 })),
             )
                 .into_response());

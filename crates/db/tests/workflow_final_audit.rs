@@ -55,7 +55,7 @@ async fn fixture(db: &Database, scenario: &str) -> Lease {
                 .await
                 .unwrap();
         }
-        sqlx::query("INSERT INTO subscription_workflows(id,list_id,email,original_email,action,token_hash,created_at,expires_at) VALUES('fixture','clock.example.invalid','case@example.invalid','Case@example.invalid',$1,$2,100,100000)").bind(action).bind(format!("{:x}",Sha256::digest([0_u8;32]))).execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO subscription_workflows(id,list_id,email,original_email,action,token_hash,created_at,expires_at) VALUES('fixture','clock.example.invalid','case@example.invalid','Case@example.invalid',$1,$2,100,100000)").bind(action).bind(listmngr_core::hex::lower(&Sha256::digest([0_u8;32]))).execute(db.pool()).await.unwrap();
         serde_json::json!({"confirm":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0_u8;32])})
     } else {
         serde_json::json!(if scenario == "throttled" {

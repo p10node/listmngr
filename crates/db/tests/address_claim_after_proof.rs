@@ -85,7 +85,7 @@ async fn owner_of(db: &Database, email: &str) -> (Option<String>, Option<String>
 /// Replace the digest of every unconsumed token with the one of `secret`.
 async fn pin_token(db: &Database, secret: [u8; 32]) -> String {
     sqlx::query("UPDATE account_tokens SET token_hash=$1 WHERE consumed_at IS NULL")
-        .bind(format!("{:x}", Sha256::digest(secret)))
+        .bind(listmngr_core::hex::lower(&Sha256::digest(secret)))
         .execute(db.pool())
         .await
         .unwrap();

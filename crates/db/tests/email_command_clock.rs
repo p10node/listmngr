@@ -133,7 +133,7 @@ async fn confirmation_deadline_rolls_back_token_membership_and_ack() {
                 .unwrap();
         }
         sqlx::query("INSERT INTO subscription_workflows(id,list_id,email,original_email,action,token_hash,created_at,expires_at) VALUES('fixture','clock.example.invalid','case@example.invalid','Case@example.invalid',$1,$2,100,100000)")
-            .bind(action).bind(format!("{:x}",Sha256::digest([0_u8;32]))).execute(db.pool()).await.unwrap();
+            .bind(action).bind(listmngr_core::hex::lower(&Sha256::digest([0_u8;32]))).execute(db.pool()).await.unwrap();
         let before = counts(&db).await;
         let clock = DeadlineOnSecondSample(AtomicI64::new(199));
         let result = db

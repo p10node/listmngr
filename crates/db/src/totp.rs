@@ -3,7 +3,7 @@
 //! RFC 4226 HOTP with HMAC-SHA1, six digits and a 30-second step — what every
 //! authenticator app expects — plus the RFC 4648 base32 alphabet those apps
 //! read secrets in.
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 
 /// Seconds per time step.

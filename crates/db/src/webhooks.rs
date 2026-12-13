@@ -11,7 +11,7 @@
 //! database keeps the secret's hash, to show a fingerprint, and the salt,
 //! so a database on its own cannot sign a delivery.
 use crate::{AuditContext, Database, db_error};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use listmngr_core::{Error, ListId, Result, WebhookId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
