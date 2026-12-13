@@ -99,6 +99,20 @@ async fn postgres_scoped_user_routes_allow_inside_and_deny_outside_bounds() {
     let mut config = Config::default();
     config.security.rate_limit.api = "1000/min".into();
     let app = listmngr_api::router(db.clone(), config);
+    // A list-bound token holds only while its user is a verified owner of the
+    // list (checked at every use, audit F-08).
+    let owner = format!("subscriber@{}", visible.list.mail_host());
+    db.addresses().verify(&owner, true).await.unwrap();
+    db.members()
+        .create(NewMember {
+            list_id: visible.list.clone(),
+            email: owner,
+            role: MemberRole::Owner,
+            subscription_mode: SubscriptionMode::AsAddress,
+            display_name: "owner".into(),
+        })
+        .await
+        .unwrap();
     for (list, domain) in [(Some(&visible.list), None), (None, Some(visible.domain))] {
         let token = db
             .tokens()
@@ -115,13 +129,10 @@ async fn postgres_scoped_user_routes_allow_inside_and_deny_outside_bounds() {
         assert_user_bounds(&app, &token.token, visible.user, hidden.user).await;
     }
     for fixture in [visible, hidden] {
-        for member in db
-            .members()
-            .roster(&fixture.list, MemberRole::Member)
-            .await
-            .unwrap()
-        {
-            db.members().delete(member.id).await.unwrap();
+        for role in [MemberRole::Member, MemberRole::Owner] {
+            for member in db.members().roster(&fixture.list, role).await.unwrap() {
+                db.members().delete(member.id).await.unwrap();
+            }
         }
         // Token list/domain bounds are restrictive FKs, owned by the user.
         db.users().delete(fixture.user).await.unwrap();

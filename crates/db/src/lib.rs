@@ -4146,7 +4146,7 @@ impl TokenRepo<'_> {
                 return Err(Error::Authentication);
             }
         }
-        Ok(TokenAuth {
+        let auth = TokenAuth {
             id,
             user_id: parse_uuid(&row.try_get::<String, _>("user_id").map_err(db_error)?)?,
             scopes: row
@@ -4165,7 +4165,15 @@ impl TokenRepo<'_> {
                 .map_err(db_error)?
                 .map(|value| parse_uuid(&value))
                 .transpose()?,
-        })
+        };
+        // A list-bound token is list-owner authority: it holds only while
+        // its user still holds it, whatever path changed that (audit F-08).
+        if let Some(list) = &auth.list_id {
+            if !web_tokens::owns_list(&self.db.pool, auth.user_id, list).await? {
+                return Err(Error::Authentication);
+            }
+        }
+        Ok(auth)
     }
     /// Updates the successful-use timestamp after all authorization checks pass.
     ///

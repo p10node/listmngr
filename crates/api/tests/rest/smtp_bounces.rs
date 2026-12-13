@@ -28,6 +28,12 @@ async fn populated() -> (axum::Router, String) {
         })
         .await
         .unwrap();
+    // A bound token holds only while its user holds owner authority: a
+    // verified server owner here (checked at every use, audit F-08).
+    db.addresses()
+        .verify("reader@example.com", true)
+        .await
+        .unwrap();
     let token = db
         .tokens()
         .create_scoped(
