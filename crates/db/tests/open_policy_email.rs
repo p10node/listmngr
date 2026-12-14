@@ -130,3 +130,88 @@ async fn a_verified_address_still_joins_and_leaves_at_once() {
     command(&db, "reader@example.invalid", "join", now + 3_700_000).await;
     assert_eq!(count(&db, "SELECT COUNT(*) FROM members").await, 1);
 }
+
+/// The public request route (the unauthenticated API and the web form) proves
+/// the mailbox no more than an envelope sender does: under `open` an
+/// unverified address gets the confirmation token and the cooldown, and only
+/// a verified one changes the roster at once (Mailman verifies an address
+/// before any policy applies).
+#[tokio::test]
+async fn a_public_request_under_open_policy_waits_for_an_unverified_mailbox() {
+    use listmngr_db::workflows::SubscriptionAction;
+    let db = fixture().await;
+    let list: listmngr_core::ListId = LIST.parse().unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    db.workflows()
+        .request(
+            &list,
+            "stranger@example.invalid",
+            SubscriptionAction::Join,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM members").await,
+        0,
+        "a stranger's address is not subscribed by whoever typed it"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM subscription_workflows WHERE state='pending_confirmation'"
+        )
+        .await,
+        1
+    );
+    db.workflows()
+        .request(
+            &list,
+            "stranger@example.invalid",
+            SubscriptionAction::Join,
+            now + 10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM subscription_workflows").await,
+        1,
+        "the hourly cooldown holds for the public route too"
+    );
+
+    add_member(&db, "victim@example.invalid").await;
+    db.workflows()
+        .request(
+            &list,
+            "victim@example.invalid",
+            SubscriptionAction::Leave,
+            now + 20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM members").await,
+        1,
+        "nor is an unverified member removed"
+    );
+
+    add_member(&db, "reader@example.invalid").await;
+    sqlx::query("UPDATE addresses SET verified_on='2026-01-01T00:00:00+00:00' WHERE email='reader@example.invalid'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    db.workflows()
+        .request(
+            &list,
+            "reader@example.invalid",
+            SubscriptionAction::Leave,
+            now + 30,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM members").await,
+        1,
+        "a verified address still leaves at once"
+    );
+}

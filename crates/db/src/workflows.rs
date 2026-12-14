@@ -365,26 +365,28 @@ impl<'a> WorkflowRepo<'a> {
         {
             return self.commit_command(tx, lease, now_ms).await;
         }
-        // An e-mail command (`lease` present) is authorised by nothing but
-        // the unauthenticated envelope sender, so `open` waives moderation
-        // only for an address the system already verified; any other mailbox
-        // is sent the confirmation token like the `confirm` policy.
-        let proven =
-            lease.is_none() || policy != "open" || address_is_verified(&mut tx, &address).await?;
+        // Neither an e-mail command (authorised by nothing but the
+        // unauthenticated envelope sender) nor the public request route
+        // (whoever typed the address) proves the mailbox, so `open` waives
+        // confirmation only for an address the system already verified, as
+        // Mailman verifies an address before any policy applies; any other
+        // mailbox is sent the confirmation token like the `confirm` policy
+        // (audit F-19).
+        let proven = policy != "open" || address_is_verified(&mut tx, &address).await?;
         // The per-address hourly cooldown bounds what an unauthenticated
         // request can produce: a confirmation mail, a row in the moderator's
-        // queue, or (e-mail commands on an `open` list) an immediate roster
-        // change. A request the mailbox has answered (its token spent) no
-        // longer counts, so a member who has just confirmed a join can ask
-        // to leave again. The public API route (no lease) keeps `open`
-        // exempt, as it acts for the caller's own request.
+        // queue, or (an `open` list) an immediate roster change. A request
+        // the mailbox has answered (its token spent) no longer counts, so a
+        // member who has just confirmed a join can ask to leave again. Only
+        // a verified address's own public request on an `open` list is
+        // exempt.
         if request_throttled(
             &mut tx,
             list,
             &address,
             &policy,
             action,
-            lease.is_some(),
+            lease.is_some() || !proven,
             now_ms,
         )
         .await?
@@ -1710,10 +1712,10 @@ async fn request_throttled(
     address: &Address,
     policy: &str,
     action: SubscriptionAction,
-    is_command: bool,
+    open_limited: bool,
     now_ms: i64,
 ) -> Result<bool> {
-    if policy != "open" || is_command {
+    if policy != "open" || open_limited {
         let recent:i64=sqlx::query_scalar("SELECT COUNT(*) FROM subscription_workflows WHERE list_id=$1 AND email=$2 AND consumed=0 AND created_at>$3").bind(list.as_str()).bind(&address.email).bind(now_ms.saturating_sub(3_600_000)).fetch_one(&mut **tx).await.map_err(db_error)?;
         if recent > 0 {
             return Ok(true);
