@@ -7,6 +7,14 @@ at the cap it `retain`s only unexpired buckets, and refuses a still-unknown key
 for one window if the map remains full, so unauthenticated peer-keyed requests
 cannot grow process memory without bound.
 
+## 1.3.0 — bounded local acceptance verified
+
+`scripts/tests/test_version.py` holds `1.3.0`. The architecture changes of
+the release are in their own sections (signed VERP, the intake's shared
+body, the SMTP trace hop, list-bound token authority at use, the `open`
+policy on public routes, the session lifetimes and second-factor
+assurance); the schema adds `0056` and `0057` since `1.2.1`.
+
 ## 1.2.1 — bounded local acceptance verified
 
 The version is `[workspace.package] version` and the `version` beside

@@ -5,6 +5,13 @@
 
 ## Implementation status (2026-09-14) — supersedes the 2026-09-06/07 checkpoints
 
+**Update 2026-12-14 (`P11-1.3`):** Phase 11 closed; `1.3.0` is the security release
+after `1.2.1` (which was tagged but never pushed): security audit run-1 (24 findings
+fixed 2026-11, then its three needs-validation leads and the residual gaps of F-07,
+F-08 and F-19), the RustSec advisories since `1.2.1`, RustCrypto `digest` 0.11,
+`rsa` 0.10, and CI once per change. Tag `v1.3.0` on the merge commit, pushed
+**alone**. Remaining: backlog at the end of Phase 8.
+
 **Update 2026-10-09 (`P10-1.2.1`):** `v1.2.0` was pushed (tag alone) but the release
 run did not complete (`publish` failed; image/chart 1.2.0 exist on GHCR, no GitHub
 release); pipeline fixed (`P10-IMAGE-NATIVE`: native build per architecture, publish
@@ -1374,6 +1381,30 @@ given):
 4. Do `P10-1.2` right after `P10-HELM-PUBLISH`, or bundle it with other backlog.
 5. CI budget: the `helm` job builds the image in kind (~ the same as the current
    `container` job); accept that, or run only when `deploy/**` changes.
+
+### Phase 11 — Security release 1.3 (S)
+
+The work on `main` after `1.2.1`, released together. Each item merged on its
+own branch with its own evidence in the ledger.
+
+- [x] ~~Security audit run-1~~ (done, 2026-11): 24 findings fixed, one branch each
+  (`fix/*`, F-01…F-24), migrations `0056` (`account_tokens.claimant_user_id`) and
+  `0057` (`web_sessions.second_factor`); `web.session_idle`/`session_absolute`.
+- [x] ~~Follow-ups~~ (done, 2026-12): RustSec advisories and yanked crates (#26),
+  Dependabot updates (#13–#24), RustCrypto `digest` 0.11 with a byte-identical hex
+  helper (#27), `rsa` 0.10 (#28), the three needs-validation leads — cosign
+  identity (#29), repeated recipients (#30), SPF client from the socket (#31) — and
+  the residual gaps of F-08 (#32), F-19 (#33) and F-07, signed VERP addresses as
+  section 5.2 describes (#35); CI runs once per change (#34).
+- [x] ~~**P11-1.3**~~ (done) (S): bump `1.3.0` as in `P10-1.2.1` (44 manifest lines,
+  `Cargo.lock` with `cargo update --workspace`, `fuzz/Cargo.lock`, `Chart.yaml`,
+  fixture, `test_version.py`), `CHANGELOG.md` `## [1.3.0] - 2026-12-14` with the
+  upgrade notes (migrations, session lifetimes, second-factor sessions, the Exim
+  router, `open` lists, list-bound tokens, `file://` templates) and the audit
+  fixes the November branches did not list; SECURITY/README/book/blueprint;
+  annotated tag `v1.3.0` on the merge commit, pushed alone (the first full run of
+  the rebuilt release pipeline with the updated actions); `v1.2.1` stays a local
+  tag, never pushed.
 
 ## 8. Testing strategy
 
