@@ -147,3 +147,49 @@ async fn a_server_owner_keeps_a_list_bound_token_after_leaving_the_owner_role() 
     f.db.members().delete(member.id).await.unwrap();
     assert!(f.valid(&token).await);
 }
+
+/// The authority is checked when the token is used, not only when an owner
+/// membership changes: a change on any other path (the owner's address no
+/// longer verified or no longer theirs, the membership's mode or account
+/// changed) ends the token at its next use, and a restored authority brings
+/// it back.
+#[tokio::test]
+async fn a_list_bound_token_is_checked_against_the_owner_role_at_use() {
+    let fixture = fixture().await;
+    let (user, member, token) = fixture.owner("owner@example.com").await;
+    assert!(fixture.valid(&token).await);
+    let pool = fixture.db.pool();
+
+    sqlx::query("UPDATE addresses SET verified_on=NULL WHERE email='owner@example.com'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(!fixture.valid(&token).await, "unverified address");
+    sqlx::query("UPDATE addresses SET verified_on='2026-01-01T00:00:00+00:00' WHERE email='owner@example.com'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(fixture.valid(&token).await, "verified again");
+
+    sqlx::query("UPDATE addresses SET user_id=NULL WHERE email='owner@example.com'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(!fixture.valid(&token).await, "address unlinked");
+    sqlx::query("UPDATE addresses SET user_id=$1 WHERE email='owner@example.com'")
+        .bind(user.id.0.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(fixture.valid(&token).await, "linked again");
+
+    sqlx::query("UPDATE members SET subscription_mode='as_user', user_id=NULL WHERE id=$1")
+        .bind(member.id.0.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        !fixture.valid(&token).await,
+        "membership no longer the account's"
+    );
+}

@@ -1902,15 +1902,19 @@ domain record its list belongs to, but a write scope is refused, and
 (template URIs, the owner roster, the domain itself) is domain/server
 authority.
 
-Because authorization reads the token alone, authority is ended at the role
-change instead: `web_tokens::revoke_stale_list_tokens_tx` revokes the live
-tokens bound to a list whose user is neither a verified server owner nor a
-verified owner of that list (the `OWNED` predicate), one `token.revoke` event
-each, in the transaction of the change. It runs from `delete_member_with_goodbye`
-(an owner membership removed: REST delete, leave, unsubscribe, list delete),
-`MemberRepo::update_with_context` (an owner's role patched) and
-`browser_member_options`. Not covered: an address unverified or unlinked from
-its account.
+A list-bound token is checked against that authority at every use:
+`TokenRepo::authenticate_without_usage` refuses it (`Authentication`, as a
+revoked token) unless `web_tokens::owns_list` finds its user a verified
+server owner or a verified owner of that list (the `OWNED` predicate), so
+any path that ends the authority ends the token, an address unverified or
+unlinked from its account and a membership's mode or account changed
+included, and a restored authority brings it back (audit F-08). The token
+is also ended for good at the role change: `web_tokens::revoke_stale_list_tokens_tx`
+revokes the live tokens bound to a list whose user no longer satisfies
+`OWNED`, one `token.revoke` event each, in the transaction of the change. It
+runs from `delete_member_with_goodbye` (an owner membership removed: REST
+delete, leave, unsubscribe, list delete), `MemberRepo::update_with_context`
+(an owner's role patched) and `browser_member_options`.
 
 ## The operator's account — bounded local acceptance verified
 

@@ -203,7 +203,19 @@ async fn private_requires_verified_owned_membership_and_resource_bounds() {
         request(&app, paths[0], Some(&token)).await.0,
         StatusCode::OK
     );
-    let other = "other.example.invalid".parse().unwrap();
+    let other: listmngr_core::ListId = "other.example.invalid".parse().unwrap();
+    // Bound to a list the reader really owns (a bound token holds only while
+    // that authority does, audit F-08), never to this one.
+    db.members()
+        .create(listmngr_db::NewMember {
+            list_id: other.clone(),
+            email: "reader@example.invalid".into(),
+            role: listmngr_core::MemberRole::Owner,
+            subscription_mode: listmngr_core::SubscriptionMode::AsAddress,
+            display_name: "reader".into(),
+        })
+        .await
+        .unwrap();
     let bound = db
         .tokens()
         .create_scoped(

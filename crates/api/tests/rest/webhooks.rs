@@ -16,6 +16,12 @@ async fn setup_webhooks() -> (axum::Router, String, Database, UserId) {
         })
         .await
         .unwrap();
+    // A verified server owner: a list-bound token it mints holds at use
+    // (audit F-08).
+    db.addresses()
+        .verify("admin@example.com", true)
+        .await
+        .unwrap();
     let token = db
         .tokens()
         .create(user.id, "test", &["admin"], None)

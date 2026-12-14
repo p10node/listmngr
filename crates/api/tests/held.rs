@@ -509,6 +509,22 @@ async fn cross_list_scoped_token_cannot_read_or_act_without_writes() {
             })
             .await
             .unwrap();
+    // The token's user owns the other list, a verified owner: a bound token
+    // holds only while that authority does (checked at use, audit F-08).
+    f.db.addresses()
+        .verify("other-owner@example.invalid", true)
+        .await
+        .unwrap();
+    f.db.members()
+        .create(listmngr_db::NewMember {
+            list_id: other_list.clone(),
+            email: "other-owner@example.invalid".into(),
+            role: listmngr_core::MemberRole::Owner,
+            subscription_mode: listmngr_core::SubscriptionMode::AsAddress,
+            display_name: "Other owner".into(),
+        })
+        .await
+        .unwrap();
     let scoped_token =
         f.db.tokens()
             .create_scoped(

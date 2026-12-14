@@ -1996,7 +1996,12 @@ unsubscribe) or an owner's role is changed (REST patch, browser member
 options), the live tokens bound to that list whose user is neither a verified
 server owner nor still a verified owner of the list are revoked in the same
 transaction, one `token.revoke` event each. Owners who stay owners keep their
-tokens. Tests in `crates/db/tests/stale_owner_tokens.rs`.
+tokens. The authority is also checked at every use (audit F-08): a bound
+token whose user is no longer a verified server owner or verified owner of
+its list, by any path (the address unverified or unlinked from the account,
+the membership's mode or account changed), is refused like a revoked one
+until the authority is back. Tests in `crates/db/tests/stale_owner_tokens.rs`
+(`a_list_bound_token_is_checked_against_the_owner_role_at_use`).
 
 Two site-wide pages for server owners, linked from the administration index.
 

@@ -734,6 +734,22 @@ async fn remaining_phase_one_resources_persist_with_bounds_and_conflicts() {
             .as_deref(),
         Some("vi")
     );
+    // A list-bound token is list-owner authority, checked at every use
+    // (audit F-08): its user is a verified owner of the list.
+    db.addresses()
+        .verify("owner@example.com", true)
+        .await
+        .unwrap();
+    db.members()
+        .create(listmngr_db::NewMember {
+            list_id: list.id.clone(),
+            email: "owner@example.com".into(),
+            role: listmngr_core::MemberRole::Owner,
+            subscription_mode: listmngr_core::SubscriptionMode::AsAddress,
+            display_name: "owner".into(),
+        })
+        .await
+        .unwrap();
     let scoped = db
         .tokens()
         .create_scoped(

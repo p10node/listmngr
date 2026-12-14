@@ -1935,6 +1935,12 @@ async fn scoped_app() -> (axum::Router, String, listmngr_core::MemberId) {
         })
         .await
         .unwrap();
+    // A bound token holds only while its user holds owner authority: a
+    // verified server owner here (checked at every use, audit F-08).
+    db.addresses()
+        .verify("scope@example.com", true)
+        .await
+        .unwrap();
     let token = db
         .tokens()
         .create_scoped(
@@ -2746,6 +2752,10 @@ async fn scoped_fixture() -> ScopedFixture {
         .await
         .unwrap();
     actor.is_server_owner = true;
+    db.addresses()
+        .verify("actor@first.example", true)
+        .await
+        .unwrap();
     let first_domain = db
         .domains()
         .create("first.example", "", None)

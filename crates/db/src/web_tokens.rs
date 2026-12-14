@@ -96,6 +96,25 @@ pub struct TokenRequest {
 
 const OWNED: &str = "SELECT l.list_id,substr(l.display_name,1,512) FROM mailing_lists l WHERE (EXISTS (SELECT 1 FROM users u JOIN addresses a ON a.user_id=u.id WHERE u.id=$1 AND u.is_server_owner=1 AND a.verified_on IS NOT NULL) OR EXISTS (SELECT 1 FROM members m JOIN addresses a ON a.id=m.address_id WHERE m.list_id=l.list_id AND m.role='owner' AND a.user_id=$1 AND a.verified_on IS NOT NULL AND (m.subscription_mode='as_address' OR m.user_id=$1)))";
 
+/// Whether `user` holds the authority a token bound to `list` was minted
+/// under ([`OWNED`]): a verified server owner, or a verified owner of the
+/// list. A bound token is checked against it at every use.
+pub(crate) async fn owns_list(
+    pool: &sqlx::AnyPool,
+    user: listmngr_core::UserId,
+    list: &ListId,
+) -> Result<bool> {
+    let owned: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT list_id FROM ({OWNED} AND l.list_id=$2) owned"
+    ))
+    .bind(user.to_string())
+    .bind(list.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    Ok(owned.is_some())
+}
+
 async fn authority(
     tx: &mut sqlx::Transaction<'_, sqlx::Any>,
     user: listmngr_core::UserId,

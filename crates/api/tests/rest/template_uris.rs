@@ -339,6 +339,7 @@ async fn template_writes_need_write_scope_and_site_uris_need_admin() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One ordered contract: three token kinds, two sources.
 async fn file_template_sources_need_an_unbound_admin_token() {
     let db = Database::connect("sqlite::memory:", 1).await.unwrap();
     db.migrate().await.unwrap();
@@ -360,6 +361,10 @@ async fn file_template_sources_need_an_unbound_admin_token() {
             password: "very secure password".into(),
             server_owner: true,
         })
+        .await
+        .unwrap();
+    db.addresses()
+        .verify("owner@example.com", true)
         .await
         .unwrap();
     let bound = db
