@@ -5,6 +5,7 @@
 //! [`LmtpHandler`]. No relaying, no unauthenticated capability claims: only
 //! the commands and extensions actually honored here are advertised.
 use std::io::{Error as IoError, ErrorKind, Result as IoResult};
+use std::net::IpAddr;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
@@ -116,16 +117,49 @@ struct Session {
     mail_from: Path,
     have_mail_from: bool,
     recipients: Vec<String>,
+    /// The connecting socket's address, when the listener knows it.
+    peer: Option<IpAddr>,
+    /// The client's last greeting name, as the trace header may print it.
+    helo: String,
 }
 
 impl Session {
-    const fn new() -> Self {
+    const fn new(peer: Option<IpAddr>) -> Self {
         Self {
             state: State::Init,
             mail_from: Path::Null,
             have_mail_from: false,
             recipients: Vec::new(),
+            peer,
+            helo: String::new(),
         }
+    }
+
+    /// RFC 5321 §4.4: an SMTP server puts its own `Received:` hop on the
+    /// message, here from the socket's address, in Postfix's form
+    /// (`from HELO (unknown [IP])`), so the authenticity checks read the
+    /// client from a hop this server wrote, never from one the sender put
+    /// there. LMTP adds none: the front MTA wrote that hop.
+    fn trace(&self, protocol: Protocol, hostname: &str, body: Vec<u8>) -> Vec<u8> {
+        let (Protocol::Smtp, Some(peer)) = (protocol, self.peer) else {
+            return body;
+        };
+        let literal = match peer {
+            IpAddr::V4(ip) => format!("[{ip}]"),
+            IpAddr::V6(ip) => format!("[IPv6:{ip}]"),
+        };
+        let helo = if self.helo.is_empty() {
+            "unknown"
+        } else {
+            &self.helo
+        };
+        let date = mail_builder::headers::date::Date::now().to_rfc822();
+        let mut traced = format!(
+            "Received: from {helo} (unknown {literal})\r\n\tby {hostname} (listmngr) with ESMTP;\r\n\t{date}\r\n"
+        )
+        .into_bytes();
+        traced.extend_from_slice(&body);
+        traced
     }
 
     fn reset_transaction(&mut self) {
@@ -560,6 +594,7 @@ async fn handle_data<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin, H: LmtpHand
             }
         }
         DataOutcome::Body(body) => {
+            let body = session.trace(protocol, handler.local_hostname(), body);
             match tokio::time::timeout(
                 timeout,
                 handler.deliver(session.mail_from_str(), &session.recipients, &body),
@@ -715,6 +750,23 @@ where
     serve_session_as(Protocol::Lmtp, stream, handler).await
 }
 
+/// The greeting's name as a trace header may print it: a host name of
+/// letters, digits, `.`, `-` and `_`, at most 255 bytes, else nothing
+/// (printed as `unknown`). Brackets, parentheses and spaces never reach the
+/// header, so the hop's own address literal is the only one in it.
+fn helo_name(rest: &str) -> String {
+    let name = rest.split_whitespace().next().unwrap_or_default();
+    if name.len() <= 255
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        name.to_owned()
+    } else {
+        String::new()
+    }
+}
+
 /// The wire protocol a session speaks.
 ///
 /// LMTP behind an MTA (RFC 2033), or SMTP straight from the network (RFC
@@ -764,6 +816,24 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send,
     H: LmtpHandler,
 {
+    serve_session_from(protocol, stream, None, handler).await
+}
+
+/// [`serve_session_as`] for a connection from `peer`: in SMTP, an accepted
+/// message gets this server's own `Received:` hop naming that address.
+/// # Errors
+/// Returns an I/O error for transport failures; protocol violations are
+/// answered on the wire, not returned.
+pub async fn serve_session_from<S, H>(
+    protocol: Protocol,
+    stream: S,
+    peer: Option<IpAddr>,
+    handler: &mut H,
+) -> IoResult<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+    H: LmtpHandler,
+{
     let (read_half, mut writer) = tokio::io::split(stream);
     let mut reader = tokio::io::BufReader::new(read_half);
     let timeout = handler.command_timeout();
@@ -779,7 +849,7 @@ where
     )
     .await?;
 
-    let mut session = Session::new();
+    let mut session = Session::new(peer);
     loop {
         let timeout = handler.command_timeout();
         let deadline = Instant::now() + timeout;
@@ -800,6 +870,7 @@ where
         let (verb, rest) = text.split_once(' ').unwrap_or((text.as_str(), ""));
         match verb.to_ascii_uppercase().as_str() {
             "LHLO" | "EHLO" | "HELO" => {
+                session.helo = helo_name(rest);
                 handle_greeting(
                     protocol,
                     verb,

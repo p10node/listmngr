@@ -98,6 +98,12 @@ async fn the_inbound_smtp_listener_takes_list_mail_and_nothing_else() {
     assert!(reply(&mut client).await.starts_with("250 "));
     send(&mut client, "DATA").await;
     assert!(reply(&mut client).await.starts_with("354 "));
+    // A hop the sender wrote itself, naming an address it does not have.
+    send(
+        &mut client,
+        "Received: from forged (forged [198.51.100.66])",
+    )
+    .await;
     send(&mut client, "From: alice@elsewhere.invalid").await;
     send(&mut client, "To: dev@example.invalid").await;
     send(&mut client, "Subject: hello over smtp").await;
@@ -122,6 +128,17 @@ async fn the_inbound_smtp_listener_takes_list_mail_and_nothing_else() {
     assert_eq!(
         queued,
         [("in".to_owned(), "smtp-1@elsewhere.invalid".to_owned())]
+    );
+    // The listener's own hop sits above it and names the socket's address,
+    // which is what the authenticity checks read.
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT raw FROM message_blobs")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(stored.starts_with(b"Received: from "));
+    assert_eq!(
+        listmngr_mail::authenticity::received_client(&stored).map(|client| client.ip),
+        Some("127.0.0.1".parse().unwrap())
     );
     stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(5), task)

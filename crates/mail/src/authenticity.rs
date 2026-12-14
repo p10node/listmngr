@@ -238,25 +238,49 @@ impl Verifier {
     }
 }
 
-/// The client the topmost `Received:` header names: `from HELO (rdns [IP])`
-/// as Postfix and Exim write it. Only that first hop is trusted — the front
-/// MTA added it; anything deeper came with the message.
+/// The client the topmost `Received:` header names. Only that first hop is
+/// trusted — the front MTA (or this server's SMTP listener) added it;
+/// anything deeper came with the message.
+///
+/// The address is the one the MTA took from the socket, never one the client
+/// chose: Postfix writes `from HELO (rdns [IP])`, where the first word is the
+/// client's own `HELO` and may itself be a literal, and Exim writes
+/// `from rdns ([IP] helo=HELO)` or, with no reverse name,
+/// `from [IP] (helo=HELO)`. So the literal is read from the comment after
+/// the first word, skipping a `helo=` value, and from the first word only
+/// when the comment has none.
 #[must_use]
 pub fn received_client(raw: &[u8]) -> Option<Client> {
     let (_, value) = crate::facts::header_fields(raw)
         .into_iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("received"))?;
-    let rest = value.strip_prefix("from ")?;
-    let helo = rest
-        .split_whitespace()
-        .next()
+    let rest = value.strip_prefix("from ")?.trim_start();
+    let (first, after) = rest
+        .split_once(char::is_whitespace)
+        .map_or((rest, ""), |(first, after)| (first, after.trim_start()));
+    let helo = Some(first)
         .filter(|helo| !helo.is_empty() && helo.chars().all(|c| c.is_ascii_graphic()))
         .map(str::to_owned);
-    let start = rest.find('[')? + 1;
-    let end = rest[start..].find(']')? + start;
-    let literal = rest[start..end].trim_start_matches("IPv6:");
-    let ip: IpAddr = literal.parse().ok()?;
+    let literal = after
+        .strip_prefix('(')
+        .and_then(|comment| comment_literal(comment.split(')').next().unwrap_or_default()))
+        .or_else(|| first.strip_prefix('[')?.strip_suffix(']'))?;
+    let ip: IpAddr = literal.trim_start_matches("IPv6:").parse().ok()?;
     Some(Client { ip, helo })
+}
+
+/// The first `[...]` of a `Received:` comment that is not a `helo=` value.
+fn comment_literal(comment: &str) -> Option<&str> {
+    let mut searched = 0;
+    while let Some(offset) = comment[searched..].find('[') {
+        let start = searched + offset;
+        let end = start + 1 + comment[start + 1..].find(']')?;
+        if !comment[..start].ends_with("helo=") {
+            return Some(&comment[start + 1..end]);
+        }
+        searched = end + 1;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -282,6 +306,34 @@ mod tests {
         assert_eq!(
             received_client(b"Received: by local (Postfix)\r\n\r\nbody"),
             None
+        );
+    }
+
+    // The first word of `from` is the client's own HELO in Postfix's form,
+    // and `helo=` carries it in Exim's: neither may name the client.
+    #[test]
+    fn a_client_chosen_helo_never_names_the_client() {
+        let client = |raw: &[u8]| received_client(raw).map(|client| client.ip.to_string());
+        let real = Some("192.0.2.25".to_owned());
+        // Postfix, a HELO that is an address literal.
+        assert_eq!(
+            client(b"Received: from [198.51.100.66] (unknown [192.0.2.25])\r\n\tby mx (Postfix)\r\n\r\nbody"),
+            real
+        );
+        // Postfix, a HELO with a comment of its own glued on.
+        assert_eq!(
+            client(b"Received: from x([198.51.100.66]) (unknown [192.0.2.25])\r\n\r\nbody"),
+            real
+        );
+        // Exim with a reverse name: the literal first, then `helo=`.
+        assert_eq!(
+            client(b"Received: from mail.sender.invalid ([192.0.2.25] helo=[198.51.100.66])\r\n\r\nbody"),
+            real
+        );
+        // Exim with no reverse name: the socket's literal is the first word.
+        assert_eq!(
+            client(b"Received: from [192.0.2.25] (helo=[198.51.100.66])\r\n\r\nbody"),
+            real
         );
     }
 }

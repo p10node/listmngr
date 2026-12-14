@@ -229,7 +229,13 @@ async fn run_acceptor(
         sessions.spawn(async move {
             let _permit = permit;
             if let Err(error) =
-                listmngr_mail::lmtp::serve_session_as(protocol, stream, &mut handler).await
+                listmngr_mail::lmtp::serve_session_from(
+                    protocol,
+                    stream,
+                    Some(peer.ip()),
+                    &mut handler,
+                )
+                .await
             {
                 tracing::debug!(%peer, %error, protocol = protocol.name(), "session ended with a transport error");
             }
