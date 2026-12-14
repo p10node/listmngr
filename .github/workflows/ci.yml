@@ -1,8 +1,18 @@
 name: CI
 
+# One run per change: a pull request is checked by its `pull_request` run,
+# `main` by its `push` run (every merge), any other branch on request. A new
+# commit on a pull request cancels that pull request's older run; runs on
+# `main` are never cancelled, so every merged commit keeps its verdict.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
