@@ -33,6 +33,22 @@ cargo update --workspace && cargo metadata --locked > /dev/null
 git tag -a v1.3.0 -m 'listmngr 1.3.0'
 ```
 
+The tag was pushed alone on 2026-12-14 and its Release run (49247093224)
+passed every job in sixteen minutes — the native arm64 image build and the
+named artifact download of `P10-IMAGE-NATIVE`, the chart's login before its
+signature and the updated actions all held on their first real run — so
+`1.3.0` is the first release with a GitHub release page. From a host that
+built nothing, with the book's exact signing identity:
+
+```sh
+ID=https://github.com/p10node/listmngr/.github/workflows/release.yml@refs/tags/v1.3.0
+cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$ID" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS   # Verified OK
+# the same with …@refs/tags/v1.2.0: "none of the expected identities matched"
+cosign verify ghcr.io/p10node/listmngr:1.3.0 --certificate-identity "$ID" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com            # also -postfix and charts/listmngr
+```
+
 ## 1.2.1 (`P10-1.2.1`) — bounded local acceptance verified
 
 The patch after `1.2.0`. `1.2.0`'s tag was pushed alone twice (once at the
