@@ -390,12 +390,11 @@ pub fn verify_signature(alg: &str, key: &Value, message: &[u8], signature: &[u8]
     match alg {
         "RS256" => {
             use rsa::signature::Verifier as _;
-            let n = rsa::BigUint::from_bytes_be(&field("n")?);
-            let e = rsa::BigUint::from_bytes_be(&field("e")?);
-            let key = rsa::RsaPublicKey::new(n, e).map_err(|_| Error::Authentication)?;
-            // `rsa` 0.9 is built on `digest` 0.10: its own `sha2` re-export,
-            // not the workspace's 0.11.
-            let verifier = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(key);
+            // Public values: variable-time decoding leaks nothing secret.
+            let n = rsa::BoxedUint::from_be_slice_vartime(&field("n")?);
+            let e = rsa::BoxedUint::from_be_slice_vartime(&field("e")?);
+            let key = rsa::PublicKey::new(n, e).map_err(|_| Error::Authentication)?;
+            let verifier = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(key);
             let signature =
                 rsa::pkcs1v15::Signature::try_from(signature).map_err(|_| Error::Authentication)?;
             verifier
@@ -432,7 +431,7 @@ mod tests {
     #[test]
     fn rs256_and_es256_signatures_verify_and_tampering_fails() {
         use p256::ecdsa::signature::Signer as _;
-        use rsa::signature::SignatureEncoding as _;
+        use rsa::signature::{SignatureEncoding as _, Signer as _};
         use rsa::traits::PublicKeyParts as _;
         let message = b"header.payload";
         // ES256
@@ -447,15 +446,14 @@ mod tests {
         assert!(verify_signature("ES256", &es_jwk, message, &es_sig.to_bytes()).is_ok());
         assert!(verify_signature("ES256", &es_jwk, b"other", &es_sig.to_bytes()).is_err());
         // RS256
-        let rs_key =
-            rsa::RsaPrivateKey::new(&mut p256::elliptic_curve::rand_core::OsRng, 2048).unwrap();
+        let rs_key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
         let public = rs_key.to_public_key();
         let rs_jwk = serde_json::json!({
             "kty": "RSA",
-            "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
-            "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+            "n": URL_SAFE_NO_PAD.encode(public.n_bytes()),
+            "e": URL_SAFE_NO_PAD.encode(public.e_bytes()),
         });
-        let signer = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(rs_key);
+        let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(rs_key);
         let rs_sig: rsa::pkcs1v15::Signature = signer.sign(message);
         assert!(verify_signature("RS256", &rs_jwk, message, &rs_sig.to_bytes()).is_ok());
         assert!(verify_signature("RS256", &rs_jwk, b"other", &rs_sig.to_bytes()).is_err());

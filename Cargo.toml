@@ -33,6 +33,7 @@ dashmap = "6.1.0"
 figment = { version = "0.10.19", features = ["env", "toml"] }
 flate2 = "1.1.10"
 futures = "0.3.31"
+getrandom = { version = "0.4.3", default-features = false, features = ["sys_rng"] }
 hmac = "0.13.0"
 hyper = { version = "=1.11.1", default-features = false }
 hyper-util = { version = "=0.1.20", default-features = false }
@@ -46,7 +47,7 @@ rand = "0.9.2"
 regex = "1.11.2"
 reqwest = { version = "=0.12.23", default-features = false }
 rpassword = "=7.4.0"
-rsa = { version = "0.9.10", default-features = false, features = ["sha2", "std"] }
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "std"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 serde_urlencoded = "0.7.1"

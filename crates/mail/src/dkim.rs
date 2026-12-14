@@ -147,11 +147,11 @@ fn rsa_loaded(der: PrivateKeyDer<'static>) -> Result<Loaded> {
     use rsa::pkcs8::{DecodePrivateKey as _, EncodePublicKey as _};
     let private = match &der {
         PrivateKeyDer::Pkcs8(der) => {
-            rsa::RsaPrivateKey::from_pkcs8_der(der.secret_pkcs8_der()).map_err(|_| invalid())
+            rsa::PrivateKey::from_pkcs8_der(der.secret_pkcs8_der()).map_err(|_| invalid())
         }
         PrivateKeyDer::Pkcs1(der) => {
             use rsa::pkcs1::DecodeRsaPrivateKey as _;
-            rsa::RsaPrivateKey::from_pkcs1_der(der.secret_pkcs1_der()).map_err(|_| invalid())
+            rsa::PrivateKey::from_pkcs1_der(der.secret_pkcs1_der()).map_err(|_| invalid())
         }
         _ => Err(invalid()),
     }?;
@@ -176,7 +176,7 @@ fn load_key(pem: &[u8]) -> Result<Loaded> {
     match &der {
         PrivateKeyDer::Pkcs1(_) => rsa_loaded(der),
         PrivateKeyDer::Pkcs8(pkcs8) => {
-            let info = rsa::pkcs8::PrivateKeyInfo::try_from(pkcs8.secret_pkcs8_der())
+            let info = rsa::pkcs8::PrivateKeyInfoRef::try_from(pkcs8.secret_pkcs8_der())
                 .map_err(|_| invalid())?;
             if info.algorithm.oid == rsa::pkcs1::ALGORITHM_OID {
                 rsa_loaded(der)
@@ -337,8 +337,7 @@ pub fn generate_key(algorithm: Algorithm, rsa_bits: u32) -> Result<String> {
                 return Err(invalid());
             }
             let bits = usize::try_from(rsa_bits).map_err(|_| invalid())?;
-            let key =
-                rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, bits).map_err(|_| invalid())?;
+            let key = rsa::PrivateKey::new(&mut getrandom::SysRng, bits).map_err(|_| invalid())?;
             let der = key.to_pkcs8_der().map_err(|_| invalid())?;
             Ok(pem("PRIVATE KEY", der.as_bytes()))
         }
