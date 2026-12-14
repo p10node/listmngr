@@ -47,6 +47,9 @@ impl Database {
 struct Named {
     recipient: String,
     source: &'static str,
+    /// Bound to a delivery this server made: a verified ENVID, or a VERP
+    /// address carrying this site's MAC (security finding F-07).
+    trusted: bool,
 }
 
 impl<'a> BounceProcessingRepo<'a> {
@@ -153,6 +156,8 @@ async fn named_recipients(
         return Ok(Some(vec![Named {
             recipient: recipient.to_owned(),
             source: "verp",
+            // The intake checked the MAC: only a signed address is marked.
+            trusted: context["verp_signed"].as_bool() == Some(true),
         }]));
     }
     if let Some(report) = listmngr_mail::dsn::parse_report(raw) {
@@ -162,6 +167,7 @@ async fn named_recipients(
             return Ok(Some(vec![Named {
                 recipient,
                 source: "dsn_envid",
+                trusted: true,
             }]));
         }
         return Ok(Some(
@@ -172,6 +178,7 @@ async fn named_recipients(
                 .map(|claim| Named {
                     recipient: claim.final_recipient,
                     source: "dsn",
+                    trusted: false,
                 })
                 .collect(),
         ));
@@ -184,6 +191,7 @@ async fn named_recipients(
                 .map(|recipient| Named {
                     recipient,
                     source: "heuristic",
+                    trusted: false,
                 })
                 .collect(),
         ),
@@ -314,8 +322,9 @@ async fn score_member(
     }
     let at = chrono::DateTime::from_timestamp_millis(now)
         .ok_or_else(|| Error::Validation("timestamp out of range".into()))?;
-    // Only a verified ENVID binds the report to a delivery this server made.
-    let trusted = named.source == "dsn_envid";
+    // Only a verified ENVID or a signed VERP address binds the report to a
+    // delivery this server made.
+    let trusted = named.trusted;
     crate::smtp_bounces::score(tx, db, list, &address.original_email, &id, at, trusted).await?;
     let processed: i64 = sqlx::query_scalar("SELECT processed FROM bounce_events WHERE id=$1")
         .bind(&id)

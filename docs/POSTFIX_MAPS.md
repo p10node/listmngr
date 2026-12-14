@@ -54,7 +54,8 @@ no migration, no MTA configuration change and no reload.
 - `recipients.regexp`: every exact posting and command address (`-join`,
   `-subscribe`, `-leave`, `-unsubscribe`, `-request`, `-confirm`, `-owner`,
   `-bounces`) plus one VERP pattern per list
-  (`list-bounces\+[^@=]+=[^@=]+@host`) → `OK`.
+  (`list-bounces\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@host`, the optional field
+  the signature listmngr's own VERP addresses carry) → `OK`.
 - `transport.regexp`: the same keys → `lmtp:[HOST]:PORT`.
 
 Regexps are anchored, dots escaped, case-insensitive by Postfix default. No

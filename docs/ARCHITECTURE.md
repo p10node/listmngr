@@ -2409,14 +2409,35 @@ REST paths, with the form normalizer parsing the float and the two booleans.
 ## P3-BOUNCE-PROBES — bounded acceptance verified
 
 `smtp_bounces::score` takes `trusted`: true for the server's own SMTP-time
-failure and for a report with a verified ENVID (`named.source ==
-"dsn_envid"`), false for the `verp`, `dsn` and `heuristic` sources, whose
-recipient comes from attacker-supplied data. At the threshold an untrusted
-bounce always sends a probe (with a seven-day token when
-`bounce_probe_lifetime_ms()` is `None`) and never calls `disable_member`; only
-`disable_after_probe`, which checks the stored token hash, disables on that
-path. The unsigned VERP address of PLAN section 5.2 remains a documented gap
-(security finding F-07).
+failure, for a report with a verified ENVID (`dsn_envid`) and for a VERP
+address carrying this site's MAC, false for an unsigned VERP address and the
+`dsn` and `heuristic` sources, whose recipient comes from attacker-supplied
+data. At the threshold an untrusted bounce always sends a probe (with a
+seven-day token when `bounce_probe_lifetime_ms()` is `None`) and never calls
+`disable_member`; only `disable_after_probe`, which checks the stored token
+hash, disables on that path.
+
+VERP addresses are signed as PLAN section 5.2 describes (security finding
+F-07). `listmngr_core::verp::Signer` is an HMAC-SHA256 over a domain
+separator, the list id and the lowercase recipient, length-prefixed; the
+first 64 bits, as 16 lowercase hexadecimal digits, follow the encoded
+recipient: `dev-bounces+alice=example.com=0123456789abcdef@example.com`
+(`encode_signed`). The key is the site secret `verp` in `site_secrets`
+(`VerpRepo::signer`, generated on first use like the one-click key), so
+every node signs alike and no setting is needed. `verp::decode` returns the
+tag of a signed address (one more `=` field of exactly 16 hexadecimal
+digits; `encode` never writes a local part with `=`, so the forms cannot be
+confused). The intake (`InboundHandler::target`) verifies it: this site's
+MAC sets `verp_signed` in the stored context beside `verp_recipient`, any
+other MAC drops the recipient so the bounce is read as one to the bare
+bounces address, and an unsigned address (Mailman's, or mail sent before
+signing) keeps its recipient unauthenticated. `bounce_processing` carries
+the flag on `Named::trusted`; `bounce_events.source` stays `verp`, so the
+schema is unchanged. Probe addresses stay unsigned: their token is already
+checked against its stored hash. The MTA maps admit the field:
+`MapWriter::render` writes the per-list Postfix regexp
+`list-bounces<delimiter>[^@=]+=[^@=]+(=[0-9a-f]{16})?@host`, and the Exim
+router's suffix condition carries the same optional group.
 
 The threshold branch of `smtp_bounces::score` now forks on
 `Database::bounce_probe_lifetime_ms()`, which `serve` sets from

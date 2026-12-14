@@ -30,8 +30,8 @@ for local in alpha alpha-bounces alpha-confirm alpha-join alpha-leave alpha-owne
   printf '%s@example.invalid\n' "$local" >> "$gen/exim_recipients"
 done
 for list in alpha alpha-join; do
-  printf '/^%s-bounces\\+[^@=]+=[^@=]+@example\\.invalid$/ OK\n' "$list" >> "$gen/recipients.regexp"
-  printf '/^%s-bounces\\+[^@=]+=[^@=]+@example\\.invalid$/ lmtp:[172.28.0.10]:8024\n' "$list" >> "$gen/transport.regexp"
+  printf '/^%s-bounces\\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@example\\.invalid$/ OK\n' "$list" >> "$gen/recipients.regexp"
+  printf '/^%s-bounces\\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@example\\.invalid$/ lmtp:[172.28.0.10]:8024\n' "$list" >> "$gen/transport.regexp"
 done
 chmod -R a+rX "$work"
 
@@ -47,13 +47,15 @@ ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}
 smtp=$(docker run --rm alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce sh -c "
   ( sleep 1; for l in 'EHLO check.invalid' 'MAIL FROM:<someone@sender.invalid>' \
       'RCPT TO:<alpha@example.invalid>' 'RCPT TO:<alpha-bounces+a=b@example.invalid>' \
+      'RCPT TO:<alpha-bounces+a=b=0123456789abcdef@example.invalid>' 'RCPT TO:<alpha-bounces+a=b=c@example.invalid>' \
       'RCPT TO:<nobody@example.invalid>' 'RCPT TO:<alpha+x@example.invalid>' \
       'RCPT TO:<alpha@elsewhere.invalid>' 'QUIT'; do printf '%s\r\n' \"\$l\"; sleep 1; done
   ) | nc -w 20 $ip 25" | grep -v '^250-')
 printf '%s\n' "$smtp" | grep -q '^250 2.1.5 Ok' || fail "postfix: list address not accepted: $smtp"
-[ "$(printf '%s\n' "$smtp" | grep -c '^250 2.1.5 Ok')" -eq 2 ] || fail "postfix: expected two accepted recipients: $smtp"
+[ "$(printf '%s\n' "$smtp" | grep -c '^250 2.1.5 Ok')" -eq 3 ] || fail "postfix: expected three accepted recipients: $smtp"
 printf '%s\n' "$smtp" | grep -q 'nobody@example.invalid.*User unknown' || fail "postfix: unknown recipient accepted: $smtp"
 printf '%s\n' "$smtp" | grep -q 'alpha+x@example.invalid.*User unknown' || fail "postfix: plus extension accepted: $smtp"
+printf '%s\n' "$smtp" | grep -q 'a=b=c@example.invalid.*User unknown' || fail "postfix: malformed signed VERP accepted: $smtp"
 printf '%s\n' "$smtp" | grep -q 'elsewhere.invalid.*Relay access denied' || fail "postfix: open relay: $smtp"
 docker rm -f listmngr-mta-check > /dev/null
 printf 'postfix container: PASS\n'
@@ -73,13 +75,13 @@ sed 's#/var/lib/listmngr/mta#/work/mta#g' deploy/exim/listmngr.conf > "$work/fra
 } > "$work/exim.conf"
 exim=$(docker run --rm -v "$work:/work:ro" alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce sh -c '
   apk add --no-cache exim=4.98.2-r0 > /dev/null 2>&1 && mkdir -p /tmp/spool && cp /work/exim.conf /etc/exim/exim.conf
-  for a in alpha@example.invalid alpha-bounces+a=b@example.invalid alpha-join@example.invalid nobody@example.invalid alpha+detail@example.invalid alpha-bounces+x@example.invalid alpha@other.invalid; do
+  for a in alpha@example.invalid alpha-bounces+a=b@example.invalid alpha-bounces+a=b=0123456789abcdef@example.invalid alpha-join@example.invalid nobody@example.invalid alpha+detail@example.invalid alpha-bounces+x@example.invalid alpha-bounces+a=b=c@example.invalid alpha@other.invalid; do
     printf "== %s\n" "$a"; exim -bt "$a" 2>&1 | grep -v "purging\|Suggested"
   done')
-for a in alpha@example.invalid alpha-bounces+a=b@example.invalid alpha-join@example.invalid; do
+for a in alpha@example.invalid alpha-bounces+a=b@example.invalid alpha-bounces+a=b=0123456789abcdef@example.invalid alpha-join@example.invalid; do
   printf '%s\n' "$exim" | grep -A2 "^== $a" | grep -q 'router = listmngr_lists, transport = listmngr_lmtp' || fail "exim: $a not routed: $exim"
 done
-for a in nobody@example.invalid alpha+detail@example.invalid alpha-bounces+x@example.invalid; do
+for a in nobody@example.invalid alpha+detail@example.invalid alpha-bounces+x@example.invalid alpha-bounces+a=b=c@example.invalid; do
   printf '%s\n' "$exim" | grep -A1 "^== $a" | grep -q 'no such list address' || fail "exim: $a not refused: $exim"
 done
 printf '%s\n' "$exim" | grep -A1 '^== alpha@other.invalid' | grep -q 'Unrouteable' || fail "exim: foreign domain routed: $exim"

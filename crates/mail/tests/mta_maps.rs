@@ -49,7 +49,10 @@ fn postfix_regexp_maps_cover_every_exact_address_and_verp_bounces() {
     assert!(recipients.contains("/^alpha@example\\.invalid$/ OK\n"));
     assert!(recipients.contains("/^alpha-join-owner@example\\.invalid$/ OK\n"));
     assert!(recipients.contains("/^beta-request@other\\.invalid$/ OK\n"));
-    assert!(recipients.ends_with("/^beta-bounces\\+[^@=]+=[^@=]+@other\\.invalid$/ OK\n"));
+    assert!(
+        recipients
+            .ends_with("/^beta-bounces\\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@other\\.invalid$/ OK\n")
+    );
     assert_eq!(
         files[0].1,
         "/^example\\.invalid$/ OK\n/^other\\.invalid$/ OK\n"

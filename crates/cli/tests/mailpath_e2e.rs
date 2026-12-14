@@ -1295,21 +1295,29 @@ async fn personalize_full_sends_one_verp_message_per_member() {
         })
         .collect();
     envelopes.sort();
+    // Each copy's VERP sender names its recipient and carries the site's MAC
+    // over it (security finding F-07): `dev-bounces+local=domain=MAC@host`.
+    let db = listmngr_db::Database::connect(&fixture.db_url(), 2)
+        .await
+        .unwrap();
+    let signer = db.verp().signer().await.unwrap();
+    let list: listmngr_core::ListId = "dev.e2e.example.invalid".parse().unwrap();
+    let mut named = Vec::new();
+    for (mail_from, rcpt_to) in &envelopes {
+        let (local, host) = mail_from.rsplit_once('@').unwrap();
+        assert_eq!(host, "e2e.example.invalid");
+        let decoded = listmngr_core::verp::decode(local, "+").unwrap();
+        assert_eq!(decoded.bounces, "dev-bounces");
+        assert_eq!(&decoded.recipient, rcpt_to);
+        assert!(signer.verify(&list, rcpt_to, decoded.tag.as_deref().unwrap()));
+        named.push(rcpt_to.clone());
+    }
     assert_eq!(
-        envelopes,
+        named,
         [
-            (
-                "dev-bounces+author=e2e.example.invalid@e2e.example.invalid".to_owned(),
-                "author@e2e.example.invalid".to_owned()
-            ),
-            (
-                "dev-bounces+one=e2e.example.invalid@e2e.example.invalid".to_owned(),
-                "one@e2e.example.invalid".to_owned()
-            ),
-            (
-                "dev-bounces+two=other.invalid@e2e.example.invalid".to_owned(),
-                "two@other.invalid".to_owned()
-            ),
+            "author@e2e.example.invalid",
+            "one@e2e.example.invalid",
+            "two@other.invalid"
         ]
     );
     for delivery in &deliveries {

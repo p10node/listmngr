@@ -105,9 +105,9 @@ fn regen_publishes_exact_supported_recipients_in_a_fresh_generation() {
     }
     // VERP bounce addresses follow the exact rows, one pattern per list.
     for pattern in [
-        "alpha-bounces\\+[^@=]+=[^@=]+@example\\.invalid",
-        "alpha-join-bounces\\+[^@=]+=[^@=]+@example\\.invalid",
-        "beta-bounces\\+[^@=]+=[^@=]+@other\\.invalid",
+        "alpha-bounces\\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@example\\.invalid",
+        "alpha-join-bounces\\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@example\\.invalid",
+        "beta-bounces\\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@other\\.invalid",
     ] {
         writeln!(expected_recipients, "/^{pattern}$/ OK").unwrap();
         writeln!(expected_transport, "/^{pattern}$/ lmtp:[127.0.0.1]:8024").unwrap();
