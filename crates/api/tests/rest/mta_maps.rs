@@ -39,7 +39,9 @@ async fn creating_and_removing_a_list_republishes_the_mta_maps() {
         "{transport}"
     );
     assert!(
-        transport.contains("/^dev-bounces\\+[^@=]+=[^@=]+@example\\.com$/ lmtp:[listmngr]:8024\n"),
+        transport.contains(
+            "/^dev-bounces\\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@example\\.com$/ lmtp:[listmngr]:8024\n"
+        ),
         "{transport}"
     );
     assert_eq!(

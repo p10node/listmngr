@@ -155,6 +155,45 @@ async fn a_verp_bounce_from_the_mta_probes_the_member_and_does_not_disable_them(
     assert_eq!(events, [("member@example.net".into(), "verp".into())]);
 }
 
+/// The VERP address this server signed binds the bounce to a delivery it
+/// made, as a verified ENVID does: with probes off the threshold disables
+/// at once. The same address with a MAC this site did not make names
+/// nobody (security finding F-07).
+#[tokio::test]
+async fn a_signed_verp_bounce_is_trusted_and_a_forged_signature_names_nobody() {
+    let (db, mut handler) = fixture().await;
+    let list: listmngr_core::ListId = LIST.parse().unwrap();
+    let format = listmngr_core::verp::DEFAULT_FORMAT;
+    let foreign = listmngr_core::verp::Signer::new(&[9; 32]).unwrap();
+    let forged =
+        listmngr_core::verp::encode_signed(format, &list, "member@example.net", &foreign).unwrap();
+    let raw = b"From: MAILER-DAEMON@mx.example.net\r\nSubject: Undelivered Mail Returned to Sender\r\nMessage-ID: <dsn-forged@mx.example.net>\r\nAuto-Submitted: auto-replied\r\n\r\nUser unknown.\r\n";
+    let outcome = handler.deliver(None, &[forged], raw).await;
+    assert_eq!(outcome[0].code, 250, "{}", outcome[0].detail);
+    run_bounces(&db).await;
+    assert_eq!(member_state(&db).await, (0.0, "enabled".into()));
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bounce_events")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(events, 0, "a forged MAC attributes the bounce to nobody");
+
+    let site_key = db.verp().signer().await.unwrap();
+    let signed =
+        listmngr_core::verp::encode_signed(format, &list, "member@example.net", &site_key).unwrap();
+    let raw = b"From: MAILER-DAEMON@mx.example.net\r\nSubject: Undelivered Mail Returned to Sender\r\nMessage-ID: <dsn-signed@mx.example.net>\r\nAuto-Submitted: auto-replied\r\n\r\nUser unknown.\r\n";
+    let outcome = handler.deliver(None, &[signed], raw).await;
+    assert_eq!(outcome[0].code, 250, "{}", outcome[0].detail);
+    run_bounces(&db).await;
+    assert_eq!(member_state(&db).await, (0.0, "by_bounces".into()));
+    let events: Vec<(String, String)> =
+        sqlx::query_as("SELECT recipient, source FROM bounce_events")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(events, [("member@example.net".into(), "verp".into())]);
+}
+
 #[tokio::test]
 async fn an_unrecognized_report_at_the_bare_bounces_address_reaches_the_owners() {
     let (db, mut handler) = fixture().await;

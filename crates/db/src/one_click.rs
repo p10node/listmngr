@@ -10,6 +10,7 @@ use listmngr_core::{Error, ListId, Member, MemberId, Result, one_click};
 use rand::RngCore;
 
 const SECRET_NAME: &str = "one-click-unsubscribe";
+const VERP_SECRET_NAME: &str = "verp";
 
 #[derive(Debug, Clone, Copy)]
 pub struct OneClickRepo<'a> {
@@ -23,38 +24,70 @@ impl Database {
     }
 }
 
+/// The site secret `name`: 32 random bytes generated on first use and kept
+/// in `site_secrets`, so every node of the site signs with the same key.
+/// Rotating one (delete its row) invalidates everything signed with it.
+/// # Errors
+/// Returns a database error, or a validation error for a corrupt row.
+pub(crate) async fn site_secret(db: &Database, name: &str) -> Result<Vec<u8>> {
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT secret FROM site_secrets WHERE name=$1")
+            .bind(name)
+            .fetch_optional(db.pool())
+            .await
+            .map_err(db_error)?;
+    let secret = if let Some(secret) = existing {
+        secret
+    } else {
+        let mut bytes = [0_u8; 32];
+        rand::rng().fill_bytes(&mut bytes);
+        let fresh = base64::engine::general_purpose::STANDARD.encode(bytes);
+        // Two nodes may race on first use; the first insert wins for both.
+        sqlx::query("INSERT INTO site_secrets(name,secret,created_at) VALUES($1,$2,$3) ON CONFLICT(name) DO NOTHING")
+            .bind(name).bind(&fresh).bind(chrono::Utc::now().to_rfc3339())
+            .execute(db.pool()).await.map_err(db_error)?;
+        sqlx::query_scalar("SELECT secret FROM site_secrets WHERE name=$1")
+            .bind(name)
+            .fetch_one(db.pool())
+            .await
+            .map_err(db_error)?
+    };
+    base64::engine::general_purpose::STANDARD
+        .decode(secret.trim())
+        .map_err(|_| Error::Validation("corrupt site secret".into()))
+}
+
+/// The key VERP addresses are signed with (`listmngr_core::verp::Signer`).
+#[derive(Debug, Clone, Copy)]
+pub struct VerpRepo<'a> {
+    db: &'a Database,
+}
+
+impl Database {
+    #[must_use]
+    pub const fn verp(&self) -> VerpRepo<'_> {
+        VerpRepo { db: self }
+    }
+}
+
+impl VerpRepo<'_> {
+    /// The site's VERP key, generated on first use. Rotating it (delete the
+    /// `site_secrets` row `verp`) leaves the bounces of mail already sent
+    /// unattributed.
+    /// # Errors
+    /// Returns a database error.
+    pub async fn signer(&self) -> Result<listmngr_core::verp::Signer> {
+        listmngr_core::verp::Signer::new(&site_secret(self.db, VERP_SECRET_NAME).await?)
+    }
+}
+
 impl OneClickRepo<'_> {
     /// The site's one-click key, generated on first use. Rotating it (delete
     /// the `site_secrets` row) invalidates every link already delivered.
     /// # Errors
     /// Returns a database error.
     pub async fn signer(&self) -> Result<one_click::Signer> {
-        let existing: Option<String> =
-            sqlx::query_scalar("SELECT secret FROM site_secrets WHERE name=$1")
-                .bind(SECRET_NAME)
-                .fetch_optional(self.db.pool())
-                .await
-                .map_err(db_error)?;
-        let secret = if let Some(secret) = existing {
-            secret
-        } else {
-            let mut bytes = [0_u8; 32];
-            rand::rng().fill_bytes(&mut bytes);
-            let fresh = base64::engine::general_purpose::STANDARD.encode(bytes);
-            // Two nodes may race on first use; the first insert wins for both.
-            sqlx::query("INSERT INTO site_secrets(name,secret,created_at) VALUES($1,$2,$3) ON CONFLICT(name) DO NOTHING")
-                .bind(SECRET_NAME).bind(&fresh).bind(chrono::Utc::now().to_rfc3339())
-                .execute(self.db.pool()).await.map_err(db_error)?;
-            sqlx::query_scalar("SELECT secret FROM site_secrets WHERE name=$1")
-                .bind(SECRET_NAME)
-                .fetch_one(self.db.pool())
-                .await
-                .map_err(db_error)?
-        };
-        let key = base64::engine::general_purpose::STANDARD
-            .decode(secret.trim())
-            .map_err(|_| Error::Validation("corrupt site secret".into()))?;
-        one_click::Signer::new(&key)
+        one_click::Signer::new(&site_secret(self.db, SECRET_NAME).await?)
     }
 
     /// The one-click URL for a known membership, from a signer obtained once.

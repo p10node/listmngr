@@ -359,6 +359,18 @@ async fn recipient_copies(
         ),
         _ => None,
     };
+    // Every VERP address carries this site's MAC, so its bounce is known to
+    // concern this delivery (security finding F-07).
+    let verp_signer = if split.verp {
+        Some(
+            db.verp()
+                .signer()
+                .await
+                .map_err(|error| lookup_error(&error))?,
+        )
+    } else {
+        None
+    };
     let now_secs = chrono::Utc::now().timestamp();
     let mut copies = Vec::with_capacity(pending.len());
     for recipient in pending {
@@ -387,11 +399,9 @@ async fn recipient_copies(
                 .map_err(|_| PrepareError::Invalid)?
         };
         let signed = seal(role, signed, arc)?;
-        let mail_from = if split.verp {
-            listmngr_core::verp::encode(&role.verp_format, &list.id, recipient)
-        } else {
-            None
-        };
+        let mail_from = verp_signer.as_ref().and_then(|signer| {
+            listmngr_core::verp::encode_signed(&role.verp_format, &list.id, recipient, signer)
+        });
         copies.push(RecipientCopy {
             bytes: signed,
             mail_from,

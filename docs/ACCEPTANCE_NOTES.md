@@ -2926,16 +2926,40 @@ inside `mailman.bounce_probe_lifetime_secs` (7 days). Everything else about
 the probe token is inert: unknown, spent, expired, or for another list. Set
 `mailman.bounce_probes = false` to disable at the threshold at once instead,
 but only for failures bound to a delivery this server made: its own SMTP-time
-failures and reports carrying a verified `Original-Envelope-Id`. A bounce
-attributed from a bare VERP address, a report's own claims or the prose
-heuristics can be forged by anyone who can mail the list domain (the VERP
-address carries no MAC), so it never disables a member by itself: at the
-threshold such a bounce always probes (seven-day token when probes are off)
-and only the probe's own bounce disables
+failures, reports carrying a verified `Original-Envelope-Id`, and bounces to
+a VERP address carrying this site's MAC. A bounce attributed from an
+unsigned VERP address, a report's own claims or the prose heuristics can be
+forged by anyone who can mail the list domain, so it never disables a member
+by itself: at the threshold such a bounce always probes (seven-day token
+when probes are off) and only the probe's own bounce disables
 (`crates/db/tests/bounce_processing.rs`, `bounce_probes.rs`, security finding
-F-07). Residual: a forged bounce can still raise a score and trigger one
-probe; an HMAC-signed VERP token, as `docs/PLAN.md` section 5.2 describes,
-is not implemented.
+F-07).
+
+Every VERP address this server sends from is signed, as `docs/PLAN.md`
+section 5.2 describes: `dev-bounces+alice=example.com=0123456789abcdef@host`,
+the last field a MAC over the list and the recipient under a site key that
+is generated on first use and kept in the database (no setting; the MTA
+routes stay the same, since everything after the delimiter goes to the
+list's bounces address). A bounce to a signed address is trusted; one whose
+MAC this site did not make names nobody and is read as a bounce to the bare
+bounces address; an unsigned address (mail sent before the upgrade, or
+Mailman's) still names its recipient but stays untrusted. A signed address
+is 17 characters longer than Mailman's, which a recipient address already
+near the 64-character local-part limit may exceed, as long VERP addresses
+already did. The front MTA must accept the extra field: the Postfix regexp
+maps `aliases regen` writes match `list-bounces\+[^@=]+=[^@=]+(=[0-9a-f]{16})?@host`
+and the Exim router in `deploy/exim/listmngr.conf` the same suffix. `serve`
+republishes the maps at startup, so Postfix follows the upgrade (`postfix
+reload` makes it read them at once); hash maps strip the extension and need
+nothing; an Exim router copied into the MTA's configuration must be updated
+by hand, or Exim refuses the signed bounce addresses. Evidence:
+`scripts/check-mta-configs.sh` (Postfix accepts a signed address and refuses
+`a=b=c`; with the old patterns it accepted two of three recipients),
+`a_signed_verp_bounce_is_trusted_and_a_forged_signature_names_nobody`
+(`crates/runners/tests/bounce_runner.rs`; with the trust flag ignored the
+signed bounce only probed, `(0.0, "enabled")`) and
+`a_signed_address_carries_a_mac_only_this_site_can_make`
+(`crates/core/src/verp.rs`).
 
 ```toml
 [mailman]

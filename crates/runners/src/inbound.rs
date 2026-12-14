@@ -47,6 +47,8 @@ struct Target {
     command: Option<&'static str>,
     /// The recipient a VERP bounce address encodes.
     verp_recipient: Option<String>,
+    /// Whether that address carried this site's MAC.
+    verp_signed: bool,
 }
 
 fn split_recipient(address: &str) -> Option<(String, String)> {
@@ -61,6 +63,7 @@ fn submission_context(
     mail_from: Option<&str>,
     hash: &str,
     verp_recipient: Option<String>,
+    verp_signed: bool,
 ) -> serde_json::Value {
     let mut context = json!({
         "version": 1,
@@ -75,7 +78,12 @@ fn submission_context(
             Some(token) if token.len() == 40 && token.bytes().all(|b| b.is_ascii_hexdigit()) => {
                 context["probe_token"] = json!(token);
             }
-            _ => context["verp_recipient"] = json!(recipient),
+            _ => {
+                context["verp_recipient"] = json!(recipient);
+                if verp_signed {
+                    context["verp_signed"] = json!(true);
+                }
+            }
         }
     }
     context
@@ -132,6 +140,7 @@ impl InboundHandler {
                     list: id,
                     command: None,
                     verp_recipient: None,
+                    verp_signed: false,
                 })
                 .map_err(|_| RecipientRejection::Permanent("malformed recipient address".into()))
         }
@@ -160,20 +169,43 @@ impl InboundHandler {
                 list: id,
                 command: None,
                 verp_recipient: None,
+                verp_signed: false,
             });
         }
         // A VERP bounce address: the list's bounces address with the
         // recipient encoded after the delimiter.
-        if let Some((bounces, recipient)) =
-            listmngr_core::verp::decode(&local, &self.verp_delimiter)
-            && let Some(base) = bounces.strip_suffix("-bounces")
+        if let Some(decoded) = listmngr_core::verp::decode(&local, &self.verp_delimiter)
+            && let Some(base) = decoded.bounces.strip_suffix("-bounces")
             && let Ok(id) = format!("{base}.{domain}").parse::<ListId>()
             && self.list_exists(&id).await?
         {
+            // A signed address names its recipient only with this site's
+            // MAC; with any other it is forged, and the bounce is read as
+            // one to the list's bare bounces address (security finding
+            // F-07). An unsigned one (Mailman's, or mail sent before
+            // signing) names its recipient unauthenticated.
+            let signed = match &decoded.tag {
+                None => false,
+                Some(tag) => {
+                    let signer = self.db.verp().signer().await.map_err(|_| {
+                        RecipientRejection::Temporary("temporary recipient lookup failure".into())
+                    })?;
+                    if !signer.verify(&id, &decoded.recipient, tag) {
+                        return Ok(Target {
+                            list: id,
+                            command: Some("bounces"),
+                            verp_recipient: None,
+                            verp_signed: false,
+                        });
+                    }
+                    true
+                }
+            };
             return Ok(Target {
                 list: id,
                 command: Some("bounces"),
-                verp_recipient: Some(recipient),
+                verp_recipient: Some(decoded.recipient),
+                verp_signed: signed,
             });
         }
         for suffix in RESERVED_SUFFIXES {
@@ -191,6 +223,7 @@ impl InboundHandler {
                         list: id,
                         command: Some(command),
                         verp_recipient: None,
+                        verp_signed: false,
                     });
                 }
                 return Err(RecipientRejection::Permanent(format!(
@@ -277,6 +310,7 @@ impl LmtpHandler for InboundHandler {
                 list: list_id,
                 command,
                 verp_recipient,
+                verp_signed,
             } = match target {
                 Ok(target) => target,
                 Err(error) => {
@@ -315,7 +349,8 @@ impl LmtpHandler for InboundHandler {
                 });
                 continue;
             }
-            let mut context = submission_context(&list_id, mail_from, &hash, verp_recipient);
+            let mut context =
+                submission_context(&list_id, mail_from, &hash, verp_recipient, verp_signed);
             if command == Some("owner") {
                 context["owner_route"] = json!(true);
             } else if let Some(command) = command.filter(|_| !bounce) {

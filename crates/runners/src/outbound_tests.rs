@@ -1060,18 +1060,24 @@ async fn full_personalization_rewrites_to_expands_user_placeholders_and_verps_th
             .await
             .unwrap();
     }
+    // Each copy's VERP sender carries the site's MAC (security finding F-07).
+    let signer = db.verp().signer().await.unwrap();
+    let list: listmngr_core::ListId = "test.example.invalid".parse().unwrap();
     let capture = async {
         let mut payloads = Vec::new();
         for recipient in &recipients {
-            let local = recipient.split('@').next().unwrap();
-            payloads.push(
-                capture_envelope(
-                    &sink,
-                    &format!("test-bounces+{local}=example.invalid@example.invalid"),
-                    std::slice::from_ref(recipient),
-                )
-                .await,
-            );
+            let sender = listmngr_core::verp::encode_signed(
+                listmngr_core::verp::DEFAULT_FORMAT,
+                &list,
+                recipient,
+                &signer,
+            )
+            .unwrap();
+            assert!(sender.starts_with(&format!(
+                "test-bounces+{}=example.invalid=",
+                recipient.split('@').next().unwrap()
+            )));
+            payloads.push(capture_envelope(&sink, &sender, std::slice::from_ref(recipient)).await);
         }
         payloads
     };
@@ -1107,18 +1113,24 @@ async fn the_verp_delivery_interval_splits_an_ordinary_post_without_personalizin
     )
     .await;
     let role = role_with(&sink, &serde_json::json!({"verp_delivery_interval": 1}));
+    // Each copy's VERP sender carries the site's MAC (security finding F-07).
+    let signer = db.verp().signer().await.unwrap();
+    let list: listmngr_core::ListId = "test.example.invalid".parse().unwrap();
     let capture = async {
         let mut payloads = Vec::new();
         for recipient in &recipients {
-            let local = recipient.split('@').next().unwrap();
-            payloads.push(
-                capture_envelope(
-                    &sink,
-                    &format!("test-bounces+{local}=example.invalid@example.invalid"),
-                    std::slice::from_ref(recipient),
-                )
-                .await,
-            );
+            let sender = listmngr_core::verp::encode_signed(
+                listmngr_core::verp::DEFAULT_FORMAT,
+                &list,
+                recipient,
+                &signer,
+            )
+            .unwrap();
+            assert!(sender.starts_with(&format!(
+                "test-bounces+{}=example.invalid=",
+                recipient.split('@').next().unwrap()
+            )));
+            payloads.push(capture_envelope(&sink, &sender, std::slice::from_ref(recipient)).await);
         }
         payloads
     };

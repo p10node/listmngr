@@ -27,7 +27,8 @@ smtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination
 smtpd_recipient_restrictions = reject_non_fqdn_recipient, permit_mynetworks, reject_unauth_destination, reject_unlisted_recipient
 smtpd_helo_required = yes
 disable_vrfy_command = yes
-# The regexp maps match the full VERP address (list-bounces+local=domain);
+# The regexp maps match the full VERP address (list-bounces+local=domain,
+# signed: list-bounces+local=domain=<16 hex digits>);
 # never let Postfix strip an extension first.
 recipient_delimiter =
 # Matches mta.max_message_bytes; the LMTP listener enforces its own limit.

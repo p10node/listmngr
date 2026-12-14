@@ -227,9 +227,10 @@ impl MapWriter {
             for (suffix, _) in COMMAND_SUFFIXES {
                 addresses.insert(list.address_with_suffix(suffix));
             }
-            // VERP bounces: `list-bounces<delimiter>local=domain@host`.
+            // VERP bounces: `list-bounces<delimiter>local=domain@host`, or
+            // with this site's MAC, `…=domain=<16 hex digits>@host`.
             verp.insert(format!(
-                "{}-bounces{}[^@=]+=[^@=]+@{}",
+                "{}-bounces{}[^@=]+=[^@=]+(=[0-9a-f]{{16}})?@{}",
                 regexp_escape(list.list_name()),
                 regexp_escape(&self.verp_delimiter),
                 regexp_escape(list.mail_host())
