@@ -100,9 +100,13 @@ same version (chart `<version>` runs image `<version>`).
 ```sh
 helm show values oci://ghcr.io/p10node/charts/listmngr --version <version>   # every value, with its comments
 cosign verify ghcr.io/p10node/charts/listmngr:<version> \
-  --certificate-identity-regexp 'github.com/p10node/listmngr' \
+  --certificate-identity https://github.com/p10node/listmngr/.github/workflows/release.yml@refs/tags/v<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+The identity names the release workflow and the tag exactly, so no other
+workflow, branch or repository can sign something this accepts (the
+[Release](release.md) chapter verifies `SHA256SUMS` the same way).
 
 What it installs: one Deployment (one replica, `Recreate`; the mail
 role and the runners are one process over one database), its Service
