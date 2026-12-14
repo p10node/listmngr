@@ -1871,7 +1871,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "listmngr-archive"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "listmngr-core",
  "listmngr-db",
@@ -1890,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "listmngr-core"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1913,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "listmngr-db"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1962,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "listmngr-i18n"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "fluent-bundle",
  "intl-memoizer",
@@ -1971,7 +1971,7 @@ dependencies = [
 
 [[package]]
 name = "listmngr-import"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "chrono",
  "listmngr-core",
@@ -1987,7 +1987,7 @@ dependencies = [
 
 [[package]]
 name = "listmngr-mail"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -2013,7 +2013,7 @@ dependencies = [
 
 [[package]]
 name = "listmngr-pipeline"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "listmngr-core",
  "regex",

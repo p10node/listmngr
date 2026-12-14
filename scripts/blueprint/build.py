@@ -54,13 +54,13 @@ mast = '''<div class="airmail"></div>
     <h1>listmngr<small>Mailman 3 alternative written in Rust</small></h1>
     <p class="lede">One binary in place of mailman-core, Postorius, HyperKitty and mailman-web. Same features and concept names; a different runtime, UI and security model.</p>
   </div>
-  <pre class="hdrs"><b>Status:</b>   Phase 0–10 closed · 1.2.1 is the fourth release
-<b>Date:</b>     Sat, 31 Oct 2026
+  <pre class="hdrs"><b>Status:</b>   Phase 0–11 closed · 1.3.0 is the current release
+<b>Date:</b>     Mon, 14 Dec 2026
 <b>Replaces:</b> mailman-core, postorius, hyperkitty,
           mailman-web, django-mailman3
 <b>Stack:</b>    Rust 2024 · tokio · axum · sqlx
           askama + htmx · tantivy · mail-auth
-<b>Roadmap:</b>  <em>P0–P10</em> done → backlog after 1.1 (§7, Phase 8)
+<b>Roadmap:</b>  <em>P0–P11</em> done → backlog after 1.1 (§7, Phase 8)
 <b>Gates:</b>    1192 tests · PG 101/101 · mailmanclient PASS
 <b>List-Id:</b>  &lt;plan.listmngr&gt;</pre>
 </header>

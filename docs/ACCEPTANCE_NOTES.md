@@ -10,6 +10,29 @@ Until 2026-10-06 this file was the repository `README.md`. It moved here so the
 README could introduce the project; the text is unchanged apart from this
 note and the relative links, which now resolve from `docs/`.
 
+## 1.3.0 (`P11-1.3`) — bounded local acceptance verified
+
+The security release after `1.2.1`, whose tag was created but never pushed,
+so `1.3.0` is the first published release since `1.2.0`'s images. It
+gathers security audit run-1 (24 findings fixed in November, each on its
+own branch, recorded in the sections below) and the December follow-ups: the
+RustSec advisories and yanked crates, the Dependabot updates, RustCrypto
+`digest` 0.11, `rsa` 0.10, the three leads the audit left to validate, the
+residual gaps of F-07 (signed VERP), F-08 and F-19, and CI that runs once
+per change. Every workspace package, both locks, the chart, the fixture and
+the version test are `1.3.0`; `CHANGELOG.md` has `[1.3.0] - 2026-12-14`
+with upgrade notes and the audit fixes the November branches did not list;
+`docs/SECURITY.md` names `1.3.0` the supported release and `1.2.1` what it
+is. The schema gains only the additive `0056` and `0057`. The annotated
+tag `v1.3.0` goes on the merge commit and is pushed alone.
+
+```sh
+python3 -m unittest scripts.tests.test_version scripts.tests.test_helm   # RED before the bump and the changelog heading
+cargo update --workspace && cargo metadata --locked > /dev/null
+(cd fuzz && cargo metadata --locked --format-version 1 > /dev/null)
+git tag -a v1.3.0 -m 'listmngr 1.3.0'
+```
+
 ## 1.2.1 (`P10-1.2.1`) — bounded local acceptance verified
 
 The patch after `1.2.0`. `1.2.0`'s tag was pushed alone twice (once at the
