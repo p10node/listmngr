@@ -2,7 +2,7 @@
 //! list identity and durably enqueues before any 250, exactly like `queue inject`.
 use listmngr_core::{EmailCommand, ListId};
 use listmngr_db::Database;
-use listmngr_db::mail_queue::{NewMessage, Queue};
+use listmngr_db::mail_queue::{NewSubmission, Queue};
 use listmngr_mail::lmtp::{LmtpHandler, RecipientOutcome, RecipientRejection};
 use serde_json::json;
 use std::time::Duration;
@@ -232,6 +232,36 @@ impl InboundHandler {
     }
 }
 
+impl InboundHandler {
+    /// Queue the staged submissions in one transaction, `data` stored once;
+    /// when it commits, their placeholder replies become acceptances.
+    async fn queue_staged(
+        &self,
+        data: &[u8],
+        inputs: &[NewSubmission],
+        queued_indices: &[usize],
+        outcomes: &mut [RecipientOutcome],
+        now_ms: i64,
+    ) {
+        if inputs.is_empty()
+            || self
+                .db
+                .mail_queue()
+                .enqueue_shared(data, inputs, now_ms)
+                .await
+                .is_err()
+        {
+            return;
+        }
+        for &index in queued_indices {
+            outcomes[index] = RecipientOutcome {
+                code: 250,
+                detail: "2.1.5 accepted for delivery".into(),
+            };
+        }
+    }
+}
+
 impl LmtpHandler for InboundHandler {
     fn local_hostname(&self) -> &str {
         &self.local_hostname
@@ -271,7 +301,12 @@ impl LmtpHandler for InboundHandler {
         let mut outcomes = Vec::with_capacity(recipients.len());
         let mut inputs = Vec::with_capacity(recipients.len());
         let mut queued_indices = Vec::with_capacity(recipients.len());
-        for recipient in recipients {
+        let earlier = earlier_namings(recipients);
+        for (recipient, earlier) in recipients.iter().zip(&earlier) {
+            if earlier.is_some() {
+                outcomes.push(invalid_metadata());
+                continue;
+            }
             let target = self.delivery_target(recipient).await;
             let Target {
                 list: list_id,
@@ -328,8 +363,7 @@ impl LmtpHandler for InboundHandler {
                 };
                 context["subscription_command"] = json!(command);
             }
-            let input = NewMessage {
-                raw: data.to_vec(),
+            let input = NewSubmission {
                 external_id: external_id.clone(),
                 context: context.to_string(),
                 queue: if bounce { Queue::Bounces } else { Queue::In },
@@ -342,23 +376,40 @@ impl LmtpHandler for InboundHandler {
                 detail: "4.3.0 temporary storage failure".into(),
             });
         }
-        if !inputs.is_empty()
-            && self
-                .db
-                .mail_queue()
-                .enqueue_batch(&inputs, now_ms)
-                .await
-                .is_ok()
-        {
-            for index in queued_indices {
-                outcomes[index] = RecipientOutcome {
-                    code: 250,
-                    detail: "2.1.5 accepted for delivery".into(),
-                };
-            }
-        }
+        self.queue_staged(data, &inputs, &queued_indices, &mut outcomes, now_ms)
+            .await;
+        answer_repeats(&mut outcomes, &earlier);
         count_lmtp_outcomes(&outcomes);
         outcomes
+    }
+}
+
+/// For each recipient, the index of an earlier one naming the same address
+/// in any case. A recipient named again in one transaction is the same
+/// submission: it gets the first naming's reply, not a post of its own.
+fn earlier_namings(recipients: &[String]) -> Vec<Option<usize>> {
+    let mut first = std::collections::HashMap::new();
+    recipients
+        .iter()
+        .enumerate()
+        .map(
+            |(index, recipient)| match first.entry(recipient.to_ascii_lowercase()) {
+                std::collections::hash_map::Entry::Occupied(entry) => Some(*entry.get()),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(index);
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
+/// Give every repeated recipient the reply of its first naming.
+fn answer_repeats(outcomes: &mut [RecipientOutcome], earlier: &[Option<usize>]) {
+    for (index, first) in earlier.iter().enumerate() {
+        if let Some(first) = *first {
+            outcomes[index] = outcomes[first].clone();
+        }
     }
 }
 

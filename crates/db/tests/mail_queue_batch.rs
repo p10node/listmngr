@@ -1,6 +1,6 @@
 use listmngr_db::{
     Database,
-    mail_queue::{NewMessage, Queue},
+    mail_queue::{NewMessage, NewSubmission, Queue},
 };
 use std::{
     future::{Future, poll_fn},
@@ -49,6 +49,49 @@ async fn batch_preserves_order_bytes_identity_and_audit() {
         assert_eq!(stored.context, expected.context);
     }
     assert_eq!(counts(&db).await, (1, 3, 3, 3));
+}
+
+fn submission(context: &str) -> NewSubmission {
+    NewSubmission {
+        external_id: "<shared@example.invalid>".into(),
+        context: context.into(),
+        queue: Queue::In,
+        max_attempts: 3,
+    }
+}
+
+// One intake transaction to several recipients: the body is stored once and
+// held once, each submission still gets its own message, job and audit row.
+#[tokio::test]
+async fn a_shared_body_is_stored_once_for_every_submission_in_order() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    db.migrate().await.unwrap();
+    let raw = b"Message-ID: <shared@example.invalid>\r\n\r\n\x00\xff\r\n";
+    let submissions = [submission("second"), submission("first")];
+    let jobs = db
+        .mail_queue()
+        .enqueue_shared(raw, &submissions, 100)
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_ne!(jobs[0].message_id, jobs[1].message_id);
+    for (job, expected) in jobs.iter().zip(&submissions) {
+        let stored = db.mail_queue().message(job.message_id).await.unwrap();
+        assert_eq!(stored.raw, raw.to_vec());
+        assert_eq!(stored.context, expected.context);
+        assert_eq!(stored.external_id, expected.external_id);
+    }
+    assert_eq!(counts(&db).await, (1, 2, 2, 2));
+
+    let mut invalid = submission("invalid");
+    invalid.max_attempts = 0;
+    assert!(matches!(
+        db.mail_queue()
+            .enqueue_shared(raw, &[submission("valid"), invalid], 100)
+            .await,
+        Err(listmngr_core::Error::Validation(_))
+    ));
+    assert_eq!(counts(&db).await, (1, 2, 2, 2));
 }
 
 async fn counts(db: &Database) -> (i64, i64, i64, i64) {

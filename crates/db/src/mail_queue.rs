@@ -72,6 +72,15 @@ pub struct NewMessage {
     pub queue: Queue,
     pub max_attempts: i64,
 }
+/// One submission of a body it shares with the other submissions of one
+/// intake transaction: [`MailQueueRepo::enqueue_shared`].
+#[derive(Debug, Clone)]
+pub struct NewSubmission {
+    pub external_id: String,
+    pub context: String,
+    pub queue: Queue,
+    pub max_attempts: i64,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueJob {
     pub id: JobId,
@@ -823,6 +832,37 @@ impl<'a> MailQueueRepo<'a> {
         tx.commit().await.map_err(db_error)?;
         Ok(jobs)
     }
+
+    /// Store one body for several submissions (one intake transaction to
+    /// several recipients) and each submission's message, first job and
+    /// audit event, all in one transaction, in input order. The body is
+    /// written once, not once per submission, and the caller holds one copy.
+    /// # Errors
+    /// Returns validation or database errors; never commits a successful subset.
+    pub async fn enqueue_shared(
+        &self,
+        raw: &[u8],
+        submissions: &[NewSubmission],
+        now_ms: i64,
+    ) -> Result<Vec<QueueJob>> {
+        if submissions
+            .iter()
+            .any(|submission| submission.max_attempts <= 0)
+        {
+            return Err(Error::Validation("max_attempts must be positive".into()));
+        }
+        if submissions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.db.write_tx().await?;
+        let key = self.db.blobs().put_tx(&mut tx, raw).await?;
+        let mut jobs = Vec::with_capacity(submissions.len());
+        for submission in submissions {
+            jobs.push(submit_tx(&mut tx, &key, submission, now_ms).await?);
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(jobs)
+    }
     /// Set one key of a stored message's routing context (a consumer's own
     /// note to itself, such as the news gateway's replacement `Message-ID`).
     /// # Errors
@@ -1097,13 +1137,30 @@ pub(crate) async fn enqueue_tx(
         return Err(Error::Validation("max_attempts must be positive".into()));
     }
     let key = store.put_tx(tx, &input.raw).await?;
+    let submission = NewSubmission {
+        external_id: input.external_id.clone(),
+        context: input.context.clone(),
+        queue: input.queue,
+        max_attempts: input.max_attempts,
+    };
+    submit_tx(tx, &key, &submission, now_ms).await
+}
+
+/// The message row, first job, DSN binding and audit event of one
+/// submission whose body is already stored under `key`.
+async fn submit_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+    key: &str,
+    input: &NewSubmission,
+    now_ms: i64,
+) -> Result<QueueJob> {
     let message_id = MessageId(Uuid::now_v7());
     let id = JobId(Uuid::now_v7());
     sqlx::query(
         "INSERT INTO messages(id,store_key,external_id,context,created_at) VALUES($1,$2,$3,$4,$5)",
     )
     .bind(message_id.0.to_string())
-    .bind(&key)
+    .bind(key)
     .bind(&input.external_id)
     .bind(&input.context)
     .bind(now_ms)
