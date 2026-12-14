@@ -1,12 +1,13 @@
 //! Mailman's subscription policies and the moderator queue behind them:
-//! `open` acts at once, `confirm` keeps today's token flow, `moderate` and
-//! `confirm_then_moderate` park the request until a moderator decides.
+//! `open` acts at once for a verified address, `confirm` keeps today's token
+//! flow, `moderate` and `confirm_then_moderate` park the request until a
+//! moderator decides.
 use listmngr_core::{MemberRole, SubscriptionMode};
 use listmngr_db::workflows::{
     AdminSubscription, RequestDecision, RequestFilter, SubscriptionAction, SubscriptionOutcome,
     TokenOwner,
 };
-use listmngr_db::{AuditContext, Database, NewList, NewMember};
+use listmngr_db::{AuditContext, Database, NewList, NewMember, NewUser};
 use serde_json::json;
 
 const LIST: &str = "dev.example.invalid";
@@ -87,9 +88,24 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+// `open` waives the token for an address the system already verified (an
+// account's own); any other address is confirmed first (audit F-19,
+// `open_policy_email.rs`).
 #[tokio::test]
-async fn an_open_policy_subscribes_and_unsubscribes_without_a_token() {
+async fn an_open_policy_subscribes_and_unsubscribes_a_verified_address_without_a_token() {
     let (db, list) = fixture("open", "open").await;
+    db.users()
+        .create_verified_with_context(
+            NewUser {
+                display_name: "Reader".into(),
+                email: "reader@example.invalid".into(),
+                password: "Orbit!Cobalt7-River$Quartz".into(),
+                server_owner: false,
+            },
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
     db.workflows()
         .request(
             &list,
