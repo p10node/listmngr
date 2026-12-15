@@ -201,7 +201,7 @@ jobs:
       - run: helm template listmngr deploy/helm/listmngr --set postgresql.auth.password=lint-only --set existingSecret=lists-env --set existingFilesSecret=lists-files > /dev/null
       - run: helm template listmngr deploy/helm/listmngr --set postgresql.auth.password=lint-only --set networkPolicy.enabled=true > /dev/null
       - run: helm template listmngr deploy/helm/listmngr --set postgresql.enabled=false --set-string 'secrets.LISTMNGR__DATABASE__URL=sqlite:///var/lib/listmngr/listmngr.db?mode=rwc' --set persistence.enabled=false --set serviceAccount.create=false > /dev/null
-      - uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.33.0
           install_only: true
