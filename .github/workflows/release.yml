@@ -288,7 +288,7 @@ jobs:
           printf 'Image: ghcr.io/%s@%s\n' "${{ github.repository }}" "${{ needs.image-manifest.outputs.digest }}" > IMAGE_DIGEST.txt
           printf 'Postfix image: ghcr.io/%s-postfix@%s\n' "${{ github.repository }}" "${{ needs.image-manifest.outputs.postfix_digest }}" >> IMAGE_DIGEST.txt
           printf 'Chart: oci://ghcr.io/%s/charts/listmngr:%s@%s\n' "${{ github.repository_owner }}" "${GITHUB_REF_NAME#v}" "${{ needs.chart.outputs.digest }}" >> IMAGE_DIGEST.txt
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: dist/*
           generate_release_notes: false
