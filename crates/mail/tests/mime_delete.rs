@@ -240,6 +240,19 @@ fn html_parts_become_utf8_plain_text() {
             .trim(),
         "only html"
     );
+
+    // `</head>` is optional in HTML; the body must not go with the head.
+    let open_head = b"From: a@example.invalid\r\nSubject: html\r\nContent-Type: text/html\r\n\r\n<html><head><title>t</title><style>p{}</style><body><p>still here</p></body></html>\r\n";
+    let out = changed(apply(open_head, &convert).unwrap());
+    assert_eq!(
+        mail_parser::MessageParser::default()
+            .parse(&out)
+            .unwrap()
+            .body_text(0)
+            .unwrap()
+            .trim(),
+        "still here"
+    );
 }
 
 #[test]
@@ -286,6 +299,23 @@ fn html_to_text_survives_hostile_and_multibyte_input() {
         html_to_text("<script>alert('x')</script>safe<style>p{}</style>"),
         "safe"
     );
+    for head in [
+        "<head><title>t</title><style>p{}</style><script>x()</script></head>",
+        "<head><title>t</title><style>p{}</style><script>x()</script>",
+        "<head><meta charset=\"utf-8\"><link rel=\"icon\" href=\"x\">",
+        "<head>",
+    ] {
+        assert_eq!(
+            html_to_text(&format!("<html>{head}<body><p>safe</p></body></html>")),
+            "safe",
+            "{head}"
+        );
+        assert_eq!(
+            html_to_text(&format!("{head}<p>safe</p>")),
+            "safe",
+            "{head}"
+        );
+    }
     assert_eq!(html_to_text("<pre>  keep\n   this</pre>"), "keep\n   this");
     assert_eq!(
         html_to_text("<!-- hidden -->shown<![CDATA[ raw <b> ]]>"),

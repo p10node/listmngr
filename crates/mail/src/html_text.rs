@@ -8,8 +8,10 @@
 //! The input is untrusted mail. Nothing here allocates more than a small
 //! multiple of the input and no external process runs.
 
-/// Elements whose content is never text for a reader.
-const SKIPPED: &[&str] = &["script", "style", "head", "title", "noscript", "template"];
+/// Elements whose content is never text for a reader. `head` is not one of
+/// them: its end tag is optional, so skipping to it can lose the whole body,
+/// and what it holds is either listed here or has no text.
+const SKIPPED: &[&str] = &["script", "style", "title", "noscript", "template"];
 /// Elements that end the current line.
 const LINE_BREAKS: &[&str] = &[
     "br",
